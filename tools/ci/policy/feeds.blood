@@ -1,0 +1,154 @@
+namespace policy
+
+const GITHUB: str = "https://api.github.com/"
+const OSV: str = "https://api.osv.dev/v1/query"
+
+struct Page {
+    body: str,
+    links: str,
+}
+
+struct Finding {
+    summary: str,
+    blocking: bool,
+}
+
+fn finding(label: str, mut fixes: Vec<str>, blocking: bool) -> Finding {
+    fixes.sort()
+    let versions = if fixes.is_empty() { "unspecified" } else { std.text.join(fixes, ", ") }
+    Finding { summary: "$label fixed: $versions", blocking }
+}
+
+fn severe(priority: str) -> bool {
+    priority == "high" || priority == "critical"
+}
+
+// curl expands the optional token from the environment, never from argv. Disable
+// curlrc, URL globbing and redirects. Only GitHub can receive the auth header.
+fn request(url: str, body: str, authenticated: bool) -> std.sys.Command fails { std.sys.IoError } {
+    let cmd = std.sys.command("curl")
+    cmd.args = ["--disable", "--silent", "--globoff", "--fail", "--max-time", "30",
+        "--retry", "2", "--retry-connrefused", "--write-out", "\n%{response_code}\n%header{link}"]
+    if url.starts_with(GITHUB) && body.is_empty() {
+        if authenticated {
+            cmd.args.push("--variable")
+            cmd.args.push("%GH_TOKEN")
+            cmd.args.push("--expand-header")
+            cmd.args.push("Authorization: Bearer {{GH_TOKEN}}")
+        }
+    } else if url == OSV && !body.is_empty() {
+        cmd.args.push("--header")
+        cmd.args.push("Content-Type: application/json")
+        cmd.args.push("--data-binary")
+        cmd.args.push(body.clone())
+    } else {
+        fail std.sys.io(.Invalid, "unexpected advisory endpoint")
+    }
+    cmd.args.push(url.clone())
+    cmd
+}
+
+fn fetch(url: str, body: str = "") -> Page needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = request(url, body, url.starts_with(GITHUB) && std.sys.Env.var_non_empty("GH_TOKEN").is_some())?
+    let out = std.sys.Process.run_status(cmd)?
+    if !(out.status is .Code { code: 0 }) { fail std.sys.io(.Invalid, "advisory query failed") }
+    let text = out.stdout
+    let split = text.rfind("\n") ?? fail std.sys.io(.Invalid, "missing HTTP response")
+    if !text[0..split].ends_with("\n200") { fail std.sys.io(.Invalid, "unexpected advisory HTTP status") }
+    Page { body: text[0..split - 4].clone(), links: text[split + 1..text.len()].clone() }
+}
+
+// GitHub tags use numbered pages and advisories use opaque cursors.
+fn next_page(links: str, mut seen: Set<str>) -> str fails { std.sys.IoError } {
+    let next: str = ""
+    for link in links.split(",") {
+        if !link.contains("rel=\"next\"") { continue }
+        let fields = link.trim().split(";")
+        if !next.is_empty() || fields.len() != 2 || fields[1].trim() != "rel=\"next\""
+            || !fields[0].starts_with("<$GITHUB") || !fields[0].ends_with(">") {
+            fail std.sys.io(.Invalid, "invalid GitHub pagination link")
+        }
+        next = fields[0][1..fields[0].len() - 1].clone()
+        if !seen.insert(next.clone()) { fail std.sys.io(.Invalid, "repeated GitHub pagination link") }
+    }
+    next
+}
+
+@derive(std.Json)
+priv struct Commit { sha: str }
+
+@derive(std.Json)
+priv struct Tag { name: str, commit: Commit }
+
+priv fn stable(tag: str) -> Option<str> {
+    let version = if tag.starts_with("v") { tag[1..tag.len()].clone() } else { tag.clone() }
+    let parts = version.split(".")
+    if parts.len() != 3 { return .None }
+    for part in parts {
+        if part.is_empty() { return .None }
+        for i in 0..part.len() {
+            if !std.text.is_ascii_digit(part.byte(i)) { return .None }
+        }
+    }
+    .Some(version)
+}
+
+fn release(repo: str, sha: str) -> str needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let url = "${GITHUB}repos/$repo/tags?per_page=100"
+    let seen: Set<str> = []
+    let _ = seen.insert(url.clone())
+    while !url.is_empty() {
+        let page = fetch(url)?
+        let tags = std.json.decode<Vec<Tag>>(page.body) ?? fail std.sys.io(.Invalid, "invalid GitHub tags")
+        for tag in tags {
+            if tag.commit.sha == sha && stable(tag.name) is .Some(version) { return version }
+        }
+        url = next_page(page.links, mut seen)?
+    }
+    fail std.sys.io(.Invalid, "no stable release tag for ${repo}@$sha")
+}
+
+@derive(std.Json)
+priv struct ActionPackage { name: str }
+
+@derive(std.Json)
+priv struct Vulnerability {
+    package: ActionPackage,
+    first_patched_version: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct Advisory {
+    ghsa_id: str,
+    withdrawn_at: Option<str> = .None,
+    severity: str,
+    vulnerabilities: Vec<Vulnerability>,
+}
+
+fn action(repo: str, sha: str, mut results: Vec<Finding>)
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let package = "$repo@${release(repo, sha)?}"
+    std.sys.Stdio.write_out("GitHub Actions $package ($sha)\n")?
+    let encoded = ""
+    std.url.encode_component(mut encoded, package)
+    for kind in ["reviewed", "malware"] {
+        let url = "${GITHUB}advisories?ecosystem=actions&affects=$encoded&type=$kind&per_page=100"
+        let seen: Set<str> = []
+        let _ = seen.insert(url.clone())
+        while !url.is_empty() {
+            let page = fetch(url)?
+            let items = std.json.decode<Vec<Advisory>>(page.body) ?? fail std.sys.io(.Invalid, "invalid GitHub advisories")
+            for item in items {
+                if item.withdrawn_at.is_some() { continue }
+                let fixes: Vec<str> = []
+                for v in item.vulnerabilities {
+                    if v.package.name == repo && v.first_patched_version is .Some(version)
+                        && !version.is_empty() && !fixes.contains(version) { fixes.push(version.clone()) }
+                }
+                let label = "$kind ${item.severity} https://github.com/advisories/${item.ghsa_id}"
+                results.push(finding(label, mut fixes, kind == "malware" || severe(item.severity)))
+            }
+            url = next_page(page.links, mut seen)?
+        }
+    }
+}

@@ -1,0 +1,84 @@
+namespace policy
+
+priv fn run(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    let out = std.sys.Process.run_status(cmd)?
+    if !(out.status is .Code { code: 0 }) { fail std.sys.io(.Invalid, "$program failed") }
+    out.stdout
+}
+
+fn source_package(path: str) -> (str, str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let real = std.sys.Fs.resolve(path)?
+    if !std.sys.Fs.exists(real)? { fail std.sys.io(.NotFound, real) }
+    // Ubuntu's merged /usr may differ from the spelling in the dpkg file list.
+    let paths: Vec<str> = [real.clone()]
+    if real.starts_with("/usr/") { paths.push(real[4..real.len()].clone()) }
+    if !paths.contains(path) { paths.push(path.clone()) }
+    for file in paths {
+        let cmd = std.sys.command("dpkg-query")
+        cmd.args = ["-S", file.clone()]
+        let result = std.sys.Process.run_status(cmd)?
+        if result.status is .Code { code: 1 } { continue }
+        let lines = result.stdout.lines()
+        if !(result.status is .Code { code: 0 }) || lines.len() != 1 {
+            fail std.sys.io(.Invalid, "ambiguous Ubuntu package for $path")
+        }
+        let owner = lines[0].split(": ")
+        if owner.len() != 2 || owner[0].is_empty() || owner[1] != file {
+            fail std.sys.io(.Invalid, "invalid Ubuntu package for $path")
+        }
+        let source = run("dpkg-query", ["-W", r#"--showformat=${source:Package} ${source:Version}"#, owner[0].clone()])?
+        let fields = std.text.split_whitespace(source)
+        if fields.len() != 2 { fail std.sys.io(.Invalid, "invalid Ubuntu source version for $path") }
+        return (fields[0].clone(), fields[1].clone())
+    }
+    fail std.sys.io(.Invalid, "no Ubuntu package owns $path")
+}
+
+fn closure(binary: str, listing: str, mut paths: Vec<str>) fails { std.sys.IoError } {
+    let found = false
+    for row in listing.trim().lines() {
+        let line = row.trim()
+        if line.starts_with("linux-vdso.so.1 ") { continue }
+        let parts = line.split(" => ")
+        let library = parts[parts.len() - 1].split(" (0x")
+        if parts.len() > 2 || library.len() != 2 || !library[0].starts_with("/") ||
+            !library[1].ends_with(")") || library[1].len() < 2 ||
+            !hex(library[1][0..library[1].len() - 1], library[1].len() - 1) {
+            fail std.sys.io(.Invalid, "$binary: unresolved library")
+        }
+        found = true
+        if !paths.contains(library[0]) { paths.push(library[0].clone()) }
+    }
+    if !found { fail std.sys.io(.Invalid, "$binary: no dynamic libraries found") }
+}
+
+fn libraries(directory: str, mut results: Vec<Finding>)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let release = std.sys.Fs.read_text("/etc/os-release") ?? fail std.sys.io(.Invalid, "missing OS release")
+    let lines = release.lines()
+    if (!lines.contains("ID=ubuntu") && !lines.contains("ID=\"ubuntu\"")) ||
+        (!lines.contains("VERSION_ID=24.04") && !lines.contains("VERSION_ID=\"24.04\"")) ||
+        run("uname", ["-sm"])?.trim() != "Linux x86_64" {
+        fail std.sys.io(.Invalid, "native scan requires Ubuntu 24.04 x86_64")
+    }
+    let paths: Vec<str> = []
+    for binary in ["ichor", "ichord", "ichor-install"] {
+        let path = std.sys.Fs.resolve("$directory/$binary")?
+        if !std.sys.Fs.exists(path)? { fail std.sys.io(.NotFound, path) }
+        // Inspect transitive dependencies with the host loader, without running main.
+        let listing = run("/lib64/ld-linux-x86-64.so.2", ["--list", path])?
+        closure(binary, listing, mut paths)?
+    }
+    let sources: Vec<(str, str)> = []
+    for path in paths {
+        let source = source_package(path)?
+        if !sources.contains(source) { sources.push(source) }
+    }
+    sources.sort()
+    for (name, version) in sources {
+        let package = Package { ecosystem: "Ubuntu:24.04:LTS", name: name.clone() }
+        osv(Query { package: .Some(package), version: version.clone() }, mut results)?
+    }
+}

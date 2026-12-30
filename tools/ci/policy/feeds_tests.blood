@@ -1,0 +1,106 @@
+namespace policy
+
+struct Fixture {
+    command: str,
+    output: str,
+    code: u8 = 0,
+}
+
+// The wrapped service is Process.Test. No command, even an unexpected one, can reach the host.
+layer Offline(move rows: Vec<Fixture>): std.sys.Process needs { std.sys.Process } {
+    let position: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0)
+
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let index = position.with(|mut n: u64| -> u64 { n += 1; n - 1 })
+        let .Some(row) = rows.get_view(index) else { fail std.sys.io(.Invalid, "unexpected process") }
+        let line = "${cmd.program} ${std.text.join(cmd.args, " ")}"
+        if !line.contains(row.command) { fail std.sys.io(.Invalid, "expected ${row.command}, got $line") }
+        std.sys.Output { status: .Code { code: row.code }, stdout: row.output.clone(), stderr: "" }
+    }
+    ..
+}
+
+fn page(command: str, body: str, links: str = "") -> Fixture {
+    Fixture { command: command.clone(), output: "$body\n200\n$links" }
+}
+
+test "GitHub releases use exact commits and stable tags, with reviewed and malware decisions" {
+    let high = r#"{"ghsa_id":"GHSA-test","severity":"high","vulnerabilities":[{"package":{"name":"owner/example"},"first_patched_version":"2.2"}]}"#
+    let low = high.replace("high", "low")
+    let withdrawn = high.replace("\"severity\"", "\"withdrawn_at\":\"today\",\"severity\"")
+    let rows: Vec<Fixture> = [
+        page("/repos/owner/example/tags?per_page=100", r#"[{"name":"v2","commit":{"sha":"abc"}}]"#,
+            "<https://api.github.com/tags?page=2>; rel=\"next\""),
+        page("/tags?page=2", r#"[{"name":"v2.1.0","commit":{"sha":"abc"}}]"#),
+        page("affects=owner%2Fexample%402.1.0&type=reviewed", "[$high,$low,$withdrawn]"),
+        page("affects=owner%2Fexample%402.1.0&type=malware", "[$low]"),
+        page("/tags?", r#"[{"name":"v2.1.0","commit":{"sha":"bad"}}]"#),
+    ]
+    provide { std.sys.Process.Test, std.sys.Env.Empty, std.sys.SystemStdio } {
+        provide { Offline(rows) } {
+            let results: Vec<Finding> = []
+            action("owner/example", "abc", mut results)?
+            assert results.len() == 3 && results[0].blocking && !results[1].blocking && results[2].blocking
+            assert results[0].summary.contains("GHSA-test fixed: 2.2")
+            let .Err(error) = try release("owner/example", "abc") else { assert false; return }
+            assert error.path.contains("no stable release")
+        }
+    }
+}
+
+test "reject untrusted or looping pagination, keep credentials off argv and OSV" {
+    let seen: Set<str> = []
+    for link in ["<https://example.org/?after=foo>", "<https://api.github.com.example.org/>", "bad"] {
+        assert (try next_page("$link; rel=\"next\"", mut seen)).is_err()
+    }
+    let links = "<https://api.github.com/a>; rel=\"next\", <https://api.github.com/b>; rel=\"last\""
+    assert next_page(links, mut seen)? == "https://api.github.com/a"
+    assert (try next_page(links, mut seen)).is_err()
+    assert (try request("https://example.org/", "", true)).is_err()
+    let github = request(GITHUB, "", true)?
+    assert github.args[0] == "--disable" && github.args.contains("--globoff")
+    assert github.args.contains("%GH_TOKEN") && !github.args.contains("--location")
+    assert !request(OSV, "{}", true)?.args.contains("--expand-header")
+}
+
+test "OSV paginates exact packages, reports fixes and blocks any Blood match" {
+    let package = Package { name: "glibc", ecosystem: "Ubuntu:24.04:LTS" }
+    let rows: Vec<Fixture> = [
+        page("\"version\":\"2.2\"", r#"{"vulns":[{"id":"ubuntu-high","severity":[{"type":"Ubuntu","score":"High"}]}],"next_page_token":"next"}"#),
+        page("\"page_token\":\"next\"", r#"{"vulns":[{"id":"ubuntu-medium","severity":[{"type":"Ubuntu","score":"medium"}],"affected":[{"package":{"name":"glibc","ecosystem":"Ubuntu:24.04:LTS"},"ranges":[{"events":[{"fixed":"2.3"}]}]}]},{"id":"USN"},{"id":"old","withdrawn":"today"}]}"#),
+        page("\"commit\":\"abc\"", r#"{"vulns":[{"id":"Blood"}]}"#),
+        page("\"commit\":\"abc\"", r#"{"error":"unavailable"}"#),
+    ]
+    provide { std.sys.Process.Test, std.sys.Env.Empty, std.sys.SystemStdio } {
+        provide { Offline(rows) } {
+            let results: Vec<Finding> = []
+            osv(Query { package: .Some(package), version: "2.2" }, mut results)?
+            assert results.len() == 3 && results[0].blocking && !results[1].blocking && !results[2].blocking
+            assert results[0].summary.contains("ubuntu-high fixed: unspecified")
+            assert results[1].summary.contains("ubuntu-medium fixed: 2.3")
+            osv(Query { commit: "abc" }, mut results)?
+            assert results.len() == 4 && results[3].blocking
+            let .Err(error) = try osv(Query { commit: "abc" }, mut results) else { assert false; return }
+            assert error.path.contains("invalid OSV")
+        }
+    }
+}
+
+test "transport, redirect, malformed data and repeated OSV pages fail closed" {
+    let rows: Vec<Fixture> = [
+        Fixture { command: "curl", output: "", code: 7 },
+        Fixture { command: "curl", output: "{}\n302\n" },
+        page("curl", "{"),
+        page("curl", r#"{"next_page_token":"repeat"}"#),
+        page("curl", r#"{"next_page_token":"repeat"}"#),
+    ]
+    provide { std.sys.Process.Test, std.sys.Env.Empty, std.sys.SystemStdio } {
+        provide { Offline(rows) } {
+            let results: Vec<Finding> = []
+            for expected in ["query failed", "HTTP status", "invalid OSV", "repeated OSV"] {
+                let .Err(error) = try osv(Query { commit: "abc" }, mut results) else { assert false; return }
+                assert error.path.contains(expected)
+            }
+        }
+    }
+}
