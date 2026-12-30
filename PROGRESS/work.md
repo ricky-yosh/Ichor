@@ -6,8 +6,95 @@ was exercised, what failed and what remains. For editor work include the
 [UI comparison](evidence.md#ui-acceptance). Use [implementation.md](implementation.md)
 for code and test declarations even when no run is recorded.
 
-[Blood 0.0.26 on Linux](#blood-0026-on-linux) · [Sea Glass](#sea-glass-reconciliation) · [Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
+[Linux integration](#linux-integration-after-the-native-ci-change) · [Blood 0.0.26 on Linux](#blood-0026-on-linux) · [Sea Glass](#sea-glass-reconciliation) · [Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
 [Scene edit pilot](#scene-edit-pilot) · [Open qualification](#open-qualification)
+
+## Linux integration after the native CI change
+
+30 December 2026 • Debian 13 x86-64, Blood 0.0.26 (`f6f1c44da629`),
+Clang/LLD 19.1.7. Base `fb64ed65`. Private run set `next-20261230`
+contains commands, timings and verdicts under `runs/` and X11 action
+sequences, original frames, clips and CLI hashes under `screens/`.
+Use [the native workflow](../tools/ci/README.md#reproduce-locally).
+These are separate observations on the revisions below.
+
+- **QUAL-01**. At the base, B-01 through B-08 passed locally (193 recorded
+  hashes) and all 105 standalone native tests passed with verdict caching
+  off. At `3c46999c`, the uncached full wrapper passed check, lint,
+  720 headless and 37 tooling cases, then built the five Linux commands
+  (`sails/firstfull`). These counts exclude process and desktop tests.
+- **AG-UX-003, ECS-SCHED-001, EXE-DET-001**. Nine agent scoring tests
+  passed. The CI runner selected both tagged benchmarks (24 runner
+  checks and 2 real smoke cases, `base/bench-suite`). The 26 schedule
+  cases at `d7bb1e2c` include combat replay across worker orders
+  (`BLOOD_THREADS=2`, `bulk/orders-touch`). This compares event and
+  state order, without a speed claim.
+
+### Project and runtime boundaries
+
+Focused `blood test … --dev --engine native --timeout 600 --json`
+runs below reported zero cached results. The CLI and service used
+disposable projects. Retained production binaries matched the new
+`3c46999c` build by SHA-256 (`2c908937fcf4` and `af933fd5c6e8`).
+
+- **ECS-MUT-001, ECS-MUT-002, ECS-CHANGE-001**. At `6e4ad9df`,
+  [two writers](../integration/change_barrier_tests.blood) passed
+  1/1. Invalid suffixes left no event or history entry. Two committed
+  transform paths, writers and receipts matched after restart.
+- **EXE-BACKEND-001, EXE-BACKEND-002**. At `5a610b81`,
+  [adapter negotiation](../integration/physics_negotiation_tests.blood)
+  passed 2/2. Only an explicitly permitted optional feature fell back.
+  Both adapters ran 2D and 3D drop fixtures. No equivalence claim for
+  arbitrary content, dimensions or hardware.
+- **ECS-OBS-001, EXE-BARRIER-001, SES-CONFLICT-005, CONTENT-017**.
+  At `7a0b3215` nine cases passed (`bulk/gates-repeat`), including
+  [competing updates](../integration/live_barrier_tests.blood),
+  Point & Tell and [queued terrain input](../integration/command_generation_tests.blood).
+  These exercise both maintenance orders and a dropped reply. The
+  transport serializes requests. Keep simultaneous execution, nested
+  placements and a distinct catalog notification separate.
+- **MESH-001–003, TERRAIN-002, CINEMA-002, ECS-WORLD-001**. The first
+  process selection passed 10/12. Corrected terrain target and stale
+  cinema expectations, then passed 17/17 on `78e08123` (`bulk/sound-touch`).
+  Separately, at `875790cc` the [paged rail](../integration/mesh_limit_editor_tests.blood)
+  passed 1/1 with the memory editor, CLI and owner, including reopen,
+  undo and redo. Run that graphics case with `--engine native --timeout 2100 --show-output --json`
+  and the dev commands. Suite time of 178 s includes compilation.
+
+### Follow and restore on Linux
+
+- **GUI-LAYOUT-006, GUI-FOUND-001, GUI-UX-005, GUI-UX-006**.
+  Focused editor and core tests initially passed 77/80 (`6a389d5d`).
+  The Follow width and mesh pick fixes left compact Rotation failing
+  (27/28 at `5cc653d7`). The [caret tests](../editor/inspector_travel_tests.blood)
+  and three related files then passed 7/7 at `445551a9`, including a
+  second simulated window. [Shared navigation](../editor/glass_controls.blood)
+  passed 23/23 at `976e3774`. The standalone Music cue row fit and stacked as expected at three
+  widths. These memory tests leave the running split editor, physical IME,
+  screen reader and Mac failures below open.
+- **GUI-EVENT-010, GUI-LAYOUT-014**. Xorg, Mesa software Vulkan, 96 DPI,
+  1672 × 941 client at 1×. At `3c46999c`, restrict Follow to writer b
+  in View 2, change the root from b, pause and repeat. Both Scenes
+  updated. Only the chosen Scene had the Following cue. At revision 8
+  both Ctrl+Shift+Enter and a personal Ctrl+Shift+R binding restored
+  pixel-identical pairs with unchanged owner snapshots (`visual30/follow-first`).
+  The marker fixture covers [UI-092](matrix.md#design-ui-092) scope only.
+- **GUI-LAYOUT-005, GUI-UX-009**. At `fd52aedb` the published Harborlight
+  scene also restored identical two-pane pixels at revision 2
+  (`pierfront30/harbor-view`). The [UI-066](matrix.md#design-ui-066)
+  comparison exposed an inconspicuous Restore glyph and a transient
+  frame-size change. The [label test](../editor/toolbar_hint_tests.blood)
+  and related tests passed 23/23 at `4592ae4a`. Selecting Sail and opening
+  details clipped the Point & Tell actions. A heading click selected
+  Coast through the card. No task was sent. Retain `title-passes.mp4` as
+  a failure witness. A dirty close needed fixture teardown. No native
+  exit or protected-storage credit for this session.
+- **GUI-LAYOUT-006, GUI-EVENT-009**. At the same revision, open a
+  floating Pier Inspector in a 960 × 606 split, enter Rotation Y of
+  45°, Tab to Review and press Escape. The project stayed at revision
+  4. The next key missed the field and Tab went to Search
+  (`pierfront30/compact-turn`). Reopen native focus recovery despite
+  the passing memory cases.
 
 ## Native CI on Apple Silicon
 
