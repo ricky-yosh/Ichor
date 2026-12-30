@@ -12,7 +12,7 @@ from Finder. Compiling game source still needs the Blood toolchain.
 
 For a source build on Apple silicon, follow the steps below. On Linux x86-64,
 use `sh tools/build.sh release` in place of the desktop command.
-[Linux desktop distribution remains blocked](../tools/ci/README.md#linux-desktop-blocker).
+[Linux Rune builds have a separate diagnostic and are not distributed](../tools/ci/README.md#linux-desktop-blocker).
 
 Install [Blood 0.0.26](research/blood-setup.md) and put `blood` on your
 path. Run these commands from the workspace root. The lockfile pins the

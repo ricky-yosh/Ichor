@@ -26,7 +26,9 @@ ld.lld --version
 ```
 
 Keep LLD on `PATH` for native linking. A TLS mismatch in `libblood_std`
-with GNU ld was observed on an earlier toolchain.
+with GNU ld was observed on an earlier toolchain. Ubuntu CI uses LLVM 18
+for headless builds. The [desktop diagnostic](../../tools/ci/README.md#linux-desktop-blocker)
+uses LLVM 19 and separately provisions Rune's native dependencies.
 
 ## macOS on Apple Silicon
 
@@ -44,9 +46,10 @@ xcrun clang --version
 xcrun ld -v
 ```
 
-The Mac archive digest was checked from Linux. Repeat installation,
-native execution and [the full CI checks](../../tools/ci/README.md#reproduce-locally)
-on an Apple Silicon Mac before claiming results for this pin.
+The native Apple Silicon release reports
+`blood 0.0.26 (#26b18274, store vintage #33f2e756)`. Check the archive
+receipt below. Run [full CI checks](../../tools/ci/README.md#reproduce-locally)
+separately from the starter. Interactive testing requires a display and Metal.
 
 ## Install and check
 
@@ -114,6 +117,16 @@ The project database uses `bsqlite`. The editor and player use `ui`,
 `ui.app` and `ui.desktop`. See the [storage and UI decision](../decisions-made/native-storage-and-ui.md).
 No database credentials or separate editor toolkit checkout are needed.
 Keep `verify` in test dependencies.
+
+Blood resolves nested Rune packages from the same release. Use the
+[package guide](https://github.com/anomalyco/blood/blob/v0.0.26/docs/guide/packages.md)
+or `blood guide packages`. Populate a fresh cache with `blood pkg fetch`
+before using `blood pkg fetch --frozen`. To recheck without network access
+use `blood pkg fetch --offline` with the populated cache. CI also regenerates
+the lock from manifests in isolation and compares bytes, including grants.
+The [generated game SDK](../development.md#generated-code-and-dependencies)
+keeps authored projects self-contained. Its source snapshots and trusted
+manifest are independent of the workspace package cache.
 
 ## Upgrade an existing project
 

@@ -18,6 +18,8 @@ the current template before rebuilding an older project. Recheck build,
 content and replay identities. Never relabel an existing binary or recording.
 
 - Linux x86-64 uses Clang and LLD for headless and terminal work.
+  The [Rune diagnostic](../tools/ci/README.md#linux-desktop-blocker) also needs
+  native graphics and text libraries. Only headless tools are packaged on Linux.
 - macOS 15+ arm64 uses Xcode Command Line Tools, Metal for Rune smoke tests and `afplay` for sound.
   Use [Blood's native UI](decisions-made/native-storage-and-ui.md#editor) for the editor and player.
 - [Local packages](../engine/delivery/README.md) target the build host. Use authorized

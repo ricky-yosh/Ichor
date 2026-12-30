@@ -74,6 +74,10 @@ Discovery, a missing-input failure and a host skip give no positive result.
 
 ## Linux reproduction
 
+The [hosted 0.0.26 run](https://github.com/ricky-yosh/Ichor/actions/runs/52661181611)
+linked both Rune apps against wgpu-native and ran their help commands.
+The following failure describes Blood 0.0.19 only.
+
 The original run used a fresh native object cache and Clang 19 on Linux
 x86-64 with Wayland client, XCB and xkbcommon headers visible to Clang.
 See the [current desktop gate](../tools/ci/README.md#linux-desktop-blocker)

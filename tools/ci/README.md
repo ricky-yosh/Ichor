@@ -18,7 +18,7 @@
 | Runner and target | Archives inside one verified download |
 | --- | --- |
 | macOS 15, Apple silicon (`macos-arm64`) | `Ichor-<suffix>.zip` (editor with CLI, service and speech helper), `Ichor-Player-<suffix>.zip`, `Ichor-CLI-<suffix>.tar.gz` |
-| Ubuntu 24.04 (`linux-x86_64`) | `Ichor-CLI-<suffix>.tar.gz` for headless authoring, service, installer and terminal play. [Desktop blocked](#linux-desktop-blocker). |
+| Ubuntu 24.04 (`linux-x86_64`) | `Ichor-CLI-<suffix>.tar.gz` for headless authoring, service, installer and terminal play. [Desktop build and distribution status](#linux-desktop-blocker). |
 
 The suffix is the application version, target and first eight commit digits,
 for example `0.1.0-macos-arm64-5bdda35d`.
@@ -239,9 +239,13 @@ In a local Debian scratch build with Blood 0.0.26, the release editor and
 player both linked and returned successfully from `--help`. The editor
 opened on a private X11 display. The player GUI remains untested in this run.
 
-Linux desktop distribution remains blocked pending hosted reproduction
-and native qualification of both apps. A build using the headless stub
-cannot qualify a Linux desktop artifact.
+The [Ubuntu 24.04 diagnostic](https://github.com/ricky-yosh/Ichor/actions/runs/52661181611/job/162969660699)
+at `549b3b4` verified all 15 packages, built both release binaries, confirmed
+a dynamic dependency on `libwgpu_native.so` for each and ran both with
+`--help`. This resolves the earlier build failure. Linux distribution
+remains headless until both desktop apps pass native runtime and packaging
+qualification. Neither command-line startup nor a stub build exercises
+a window, GPU rendering, input or accessibility.
 
 ## Create a release
 

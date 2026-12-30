@@ -76,12 +76,12 @@ review, Escape and denied retry at enlarged text and high contrast.
 Verify visible focus, names, roles, values and order on each claimed host.
 
 At the [locked Blood revision](../../../package.lock), Rune exposes
-[preedit and commit input](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/ui/window/core.blood#L548-L560)
-and a [macOS accessibility bridge](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/ui/mac/a11y_mac.m).
+[preedit and commit input](https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/ui/window/core.blood#L661-L675)
+and a [macOS accessibility bridge](https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/ui/mac/a11y_mac.m).
 Run VoiceOver on the application. On Linux,
-[`UI_LINUX_A11Y_ENABLED` defaults to zero](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/ui/linux/shell_linux.h#L50-L52)
-and [the capability is guarded](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/ui/linux/shell_linux.c#L1881-L1899).
-Resolve both this and the [desktop build gate](../../../tools/ci/README.md#linux-desktop-blocker)
+[`UI_LINUX_A11Y_ENABLED` defaults to zero](https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/ui/linux/shell_linux.h#L44-L46)
+and [the capability is guarded](https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/ui/linux/shell_linux.c#L2210-L2218).
+Check the bridge on a running app and complete [desktop qualification](../../../tools/ci/README.md#linux-desktop-blocker)
 before claiming AT-SPI. `WindowInfo` supplies size, scale and focus.
 Verify monitor identity, usable bounds, origin, restore, native Close
 and fullscreen separately. A platform API or mock host cannot qualify them.
