@@ -1,0 +1,187 @@
+namespace ichorchecks
+
+priv fn barrier_edit(view: std.json.Value, key: str, position: std.json.Value)
+    -> std.json.Value needs { std.test.Asserts } {
+    let params = at_door(view, key)
+    put(params, "command", put(field(params, "command"), "value", position))
+}
+
+// A fresh snapshot omits the last command's receipt metadata.
+priv fn barrier_state(receipt: std.json.Value) -> std.json.Value needs { std.test.Asserts } {
+    merge(receipt, json(r#"{"transaction_id":"","trace_id":"","changed":[]}"#))
+}
+
+priv fn check_barrier_edit(before: std.json.Value, params: std.json.Value,
+    receipt: std.json.Value, event: std.json.Value) needs { std.test.Asserts } {
+    let revision = number(before, "revision") + 1
+    let sequence = number(before, "observation.sequence") + 1
+    let expected = put(field(before, "observation"), "sequence", value(sequence))
+    assert equivalent(field(receipt, "observation"), expected)
+    assert number(receipt, "revision") == revision && number(receipt, "door.position_revision") == revision
+    assert number(receipt, "cursor.revision") == revision
+    assert number(receipt, "cursor.sequence") == number(before, "cursor.sequence") + 1
+    assert equivalent(field(receipt, "door.position"), field(params, "command.value"))
+    assert equivalent(field(receipt, "player"), field(before, "player"))
+    let id = text(before, "door.object_id")
+    assert equivalent(field(receipt, "changed"), array([str_value("$id.transform.position")]))
+    assert !text(receipt, "transaction_id").is_empty() && !text(receipt, "trace_id").is_empty()
+    assert text(event, "operation") == "edit.apply" && text(event, "writer") == "owner"
+    assert equivalent(field(event, "input"), field(params, "command"))
+    for key in ["cursor", "observation", "transaction_id", "trace_id", "changed"] {
+        assert equivalent(field(event, key), field(receipt, key))
+    }
+}
+
+test "EXE-BARRIER-001 SES-CONFLICT-005 ECS-OBS-001 maintenance edits with shared preconditions publish one winner and replay lost replies" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let child = h.start("barrier", [], true)?
+        defer std.sys.IoChild.abort(move child)
+        let project = h.call("session.snapshot", scope_params())?
+        let paused = h.debug("debug.pause", action(door_open(h)?, "pause"))?
+        assert flag(paused, "paused") && text(paused, "observation.phase") == "maintenance"
+        assert text(paused, "observation.safe_point_id") == "sp-90"
+
+        // Drop the initial response body. Recover it only after another edit
+        // commits, so returning the latest snapshot cannot pass as a replay.
+        let lost = barrier_edit(paused, "lost", json("[5,0,0]"))
+        let _ = h.by_socket("edit.apply", lost, "owner", true)?
+        let base = both_reads(h, "session.snapshot", door_target(), "owner")?
+        assert equivalent(field(base, "door.position"), json("[5,0,0]"))
+        assert text(base, "observation.phase") == "maintenance"
+
+        // Only the owner has world_edit. Two CLI processes share that grant
+        // and the same published preconditions. Both start before successive
+        // stdin releases. Either may reach State.submit first.
+        let a = at_door(base, "left")
+        let b = barrier_edit(base, "right", json("[11,0,0]"))
+        let (left, right) = h.compete(request("edit.apply", a), request("edit.apply", b))?
+        let (won, denied, winner, loser) = if left.error.is_empty() { (left, right, a, b) }
+            else { (right, left, b, a) }
+        assert won.error.is_empty() && denied.error == "conflict.stale_revision"
+        let details = field(denied.data, "details")
+        assert text(details, "target") == "world"
+        assert number(details, "expected_revision") == number(base, "revision")
+        assert number(details, "current_revision") == number(base, "revision") + 1
+        assert equivalent(field(details, "expected_observation"), pick(field(base, "observation"), ["sequence", "tick"]))
+        assert equivalent(field(details, "current_observation"), field(won.data, "observation"))
+        assert equivalent(field(details, "changed_paths"), field(won.data, "changed"))
+        assert equivalent(field(h.wire("owner", "edit.apply", loser)?, "error.data"), denied.data)
+        // Restricted callers cannot use a stale write to read conflict details.
+        let hidden = both_reads(h, "edit.apply", loser, "viewer", "capability.denied")?
+        exclude_fields(hidden, ["current_observation", "current_revision", "changed_paths", "object_id"])
+
+        let current = h.call("session.snapshot", door_target())?
+        assert equivalent(current, barrier_state(won.data))
+        let recovered = both_reads(h, "edit.apply", lost, "owner")?
+        assert equivalent(base, barrier_state(recovered))
+        assert equivalent(won.data, h.by_socket("edit.apply", winner)?)
+        let stale = revision(loser, number(current, "revision"))
+        let refused = both_reads(h, "edit.apply", stale, "owner", "conflict.stale_observation")?
+        assert equivalent(field(refused, "details.current_observation"), field(current, "observation"))
+        assert number(refused, "details.current_revision") == number(current, "revision")
+        assert equivalent(current, h.call("session.snapshot", door_target())?)
+
+        let stepped = h.debug("debug.step", action(current, "advance"))?
+        assert number(stepped, "tick") == 91 && number(stepped, "revision") == number(current, "revision")
+        assert equivalent(field(stepped, "door.position"), field(winner, "command.value"))
+        assert real(stepped, "door.physics.position.x") == real(winner, "command.value.0")
+        assert equivalent(won.data, h.call("edit.apply", winner)?)
+        assert equivalent(barrier_state(stepped), h.call("session.snapshot", door_target())?)
+        let feed = both_reads(h, "session.subscribe", door_feed(paused), "owner")?
+        let events = items(field(feed, "events"))
+        assert events.len() == 3 && equivalent(field(feed, "cursor"), field(stepped, "cursor"))
+        check_barrier_edit(paused, lost, recovered, events[0])
+        check_barrier_edit(base, winner, won.data, events[1])
+        assert text(events[2], "operation") == "debug.step"
+        assert equivalent(field(events[2], "observation"), field(stepped, "observation"))
+        assert equivalent(field(events[2], "cursor"), field(stepped, "cursor"))
+        assert equivalent(project, h.call("session.snapshot", scope_params())?)
+        h.stop(mut child)?
+    }
+}
+
+// Both clients use the same revision and maintenance observation.
+// Ordered runs submit one request to completion before submitting the other.
+// The unordered run starts both clients before releasing stdin in succession.
+// Dispatch order is unspecified.
+// Only the ordinary owner can edit. Only the Debug grant can advance the clock.
+priv fn race_door_step(first: Option<u64>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc, std.test.Asserts }
+    fails { std.sys.IoError, std.os.Errno } {
+    let dir = temporary()?
+    defer Workspace.close(move dir)
+    let h = App.new(dir.path())
+    let child = h.start("step-race", [], true)?
+    defer std.sys.IoChild.abort(move child)
+    let project = h.call("session.snapshot", scope_params())?
+    let paused = h.debug("debug.pause", action(door_open(h)?, "pause"))?
+    assert flag(paused, "paused") && text(paused, "observation.phase") == "maintenance"
+    assert text(paused, "observation.safe_point_id") == "sp-90"
+    assert real(paused, "door.physics.position.x") == 2.0 && number(paused, "physics_ticks") == 0
+    let edit_params = at_door(paused, "move")
+    let edit = request("edit.apply", edit_params)
+    let step = request("debug.step", action(paused, "advance"), "debug", true)
+    assert text(h.wire("owner", step.method, step.params)?, "error.data.code") == "capability.denied"
+    assert text(h.wire("debug", edit.method, edit.params)?, "error.data.code") == "capability.denied"
+    let (move_reply, step_reply) = h.compete(edit, step, first)?
+    let moved = move_reply.error.is_empty()
+    if first is .Some(i) { assert moved == (i == 0) }
+    let (winner, refusal, loser) = if moved { (move_reply, step_reply, step) }
+        else { (step_reply, move_reply, edit) }
+    assert winner.error.is_empty()
+    assert refusal.error == (if moved { "conflict.stale_revision" } else { "conflict.stale_observation" })
+    let current = both_reads(h, "session.snapshot", door_target(), "owner")?
+    assert equivalent(current, barrier_state(winner.data))
+    let rev = number(paused, "revision")
+    assert number(current, "revision") == (if moved { rev + 1 } else { rev })
+    let details = field(refusal.data, "details")
+    assert text(details, "target") == "world" && number(details, "expected_revision") == rev
+    assert number(details, "current_revision") == number(current, "revision")
+    assert equivalent(field(details, "expected_observation"), pick(field(paused, "observation"), ["sequence", "tick"]))
+    assert equivalent(field(details, "current_observation"), field(current, "observation"))
+    assert equivalent(field(details, "changed_paths"), if moved { field(winner.data, "changed") } else { json("[]") })
+    let retry = h.wire(loser.writer, loser.method, loser.params)?
+    assert equivalent(field(retry, "error.data"), refusal.data)
+
+    // A rejected Step cannot run physics. Advance once from the new stamp.
+    // If Step won, the rejected edit must never reach the kinematic body.
+    let done = if moved {
+        assert number(current, "tick") == 90 && number(current, "physics_ticks") == 0
+        assert equivalent(field(current, "door.physics"), field(paused, "door.physics"))
+        h.debug("debug.step", action(current, "fresh-step"))?
+    } else {
+        assert equivalent(field(current, "door.position"), field(paused, "door.position"))
+        winner.data.clone()
+    }
+    assert number(done, "tick") == 91 && number(done, "physics_ticks") == 1 && flag(done, "paused")
+    assert number(done, "revision") == number(current, "revision")
+    assert equivalent(field(done, "door.position"), field(current, "door.position"))
+    assert real(done, "door.physics.position.x") == (if moved { 8.0 } else { 2.0 })
+    assert text(done, "observation.phase") == "after_simulation"
+    assert text(done, "observation.safe_point_id") == "sp-91"
+    assert equivalent(h.call("session.snapshot", door_target())?, barrier_state(done))
+    let feed = both_reads(h, "session.subscribe", door_feed(paused), "owner")?
+    let events = items(field(feed, "events"))
+    let count: u64 = if moved { 2 } else { 1 }
+    assert events.len() == count && equivalent(field(feed, "cursor"), field(done, "cursor"))
+    if moved { check_barrier_edit(paused, edit_params, winner.data, events[0]) }
+    let last = events[count - 1]
+    assert text(last, "operation") == "debug.step" && text(last, "writer") == "debug"
+    assert number(last, "cursor.sequence") == number(paused, "cursor.sequence") + count
+    assert number(last, "observation.sequence") == number(paused, "observation.sequence") + count
+    for key in ["cursor", "observation", "trace_id", "transaction_id", "changed"] {
+        assert equivalent(field(last, key), field(done, key))
+    }
+    assert equivalent(project, h.call("session.snapshot", scope_params())?)
+    h.stop(mut child)?
+}
+
+test "ECS-OBS-001 EXE-BARRIER-001 Step and edit share maintenance preconditions in ordered and unordered runs" {
+    provide { std.sys.Host, std.os.Libc } {
+        let orders: Vec<Option<u64>> = [.Some(0), .Some(1), .None]
+        for first in orders { race_door_step(first)? }
+    }
+}
