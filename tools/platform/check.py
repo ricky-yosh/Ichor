@@ -8,14 +8,44 @@ import statistics
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "PROGRESS/tools"))
 from contract_definitions import parse_definitions
-from qualification.run import digest, files, save
 
 PLAN = json.loads((Path(__file__).parent / "manifest.json").read_bytes())
 HASH = re.compile("sha256:[a-f0-9]{64}")
 TIMINGS = ("playback_ns", "extract_ns", "submit_ns", "software_complete_ns")
+
+
+def digest(path):
+    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def files(directory):
+    return {str(p.relative_to(directory)): digest(p) for p in sorted(directory.rglob("*")) if p.is_file()}
+
+
+def save(path, data):
+    path.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def require_native(result, selected):
+    """The delivery fixtures are unseeded. Every case must have run once."""
+    count = len(selected)
+    require(count > 0 and result["ok"] is True and result["exit_code"] == 0
+            and result["picked"] == result["executed"] == result["passed"] == count
+            and all(result[k] == 0 for k in ("failed", "skipped", "cached", "refused", "omitted")),
+            f"expected {count} fresh native test executions")
+    require(len(result["choices"]) == count
+            and selected == {item["name"]: item["cases"] for item in result["choices"]}, "test selection drift")
+    for item in result["choices"]:
+        obs = item["observation"]
+        require(obs["engine"] == "native" and obs["stop"] == "Complete" and obs["budget_reached"] is False
+                and obs["ran"] == item["cases"] == 1 and item["cached"] is False, "missing native result")
 
 
 def owners():
@@ -315,7 +345,11 @@ def make_report(out):
     artifacts.pop("summary.json", None)
     if "registration.json" in artifacts and "setup.error.json" not in artifacts:
         registration = json.loads((out / "registration.json").read_bytes())
-        if registration["profile"] != PLAN or registration["owners"] != owners():
+        inputs = registration["procedures"]
+        if (not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", registration["collector_revision"])
+                or not {"workspace.blood", "package.lock", "integration/cleanup.sh"} <= inputs.keys()
+                or not all(HASH.fullmatch(value) for value in inputs.values())
+                or registration["profile"] != PLAN or registration["owners"] != owners()):
             raise ValueError("registration or owner definitions changed")
         if not all(HASH.fullmatch(registration["binaries"][name])
                    for name in ("ichor", "ichord", "ichor-install", "ichor-bench")):

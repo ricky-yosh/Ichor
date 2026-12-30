@@ -32,15 +32,20 @@ blood check tools/platform/bench
 blood lint tools/platform/bench
 sh tools/build.sh
 blood build --release ichorbench.main -o build/ichor-bench
-python3 tools/platform/collect.py --out build/platform-evidence --probes "$work/evidence"
+tools=$(mktemp -d)
+sh tools/ci/build-tools.sh "$tools" ichorplatform
+export ICHOR_PLATFORM_CHECK="$tools/ichorplatform"
 export ICHOR_PLATFORM_EVIDENCE="$PWD/build/platform-evidence"
-python3 tests/platform/test_check.py "$ICHOR_PLATFORM_EVIDENCE"
+"$ICHOR_PLATFORM_CHECK" collect --out "$ICHOR_PLATFORM_EVIDENCE"
 blood test integration/ --tag platform --engine native --timeout 2100
-python3 tools/platform/check.py "$ICHOR_PLATFORM_EVIDENCE"
+"$ICHOR_PLATFORM_CHECK" check "$ICHOR_PLATFORM_EVIDENCE"
 ```
 
-Keep the [two report checks](../../PROGRESS/native-parity.md#pairs-still-required)
-on the same input. Each mutates only its own copies.
+For an independent comparison, run
+`python3 tests/platform/test_check.py "$ICHOR_PLATFORM_EVIDENCE"` on the same
+input. Each suite exercises 14 controls on private copies. CI runs the
+[Blood collector](native/collect.blood) and
+[native controls](../../integration/platform_report_tests.blood).
 
 The collector accepts `--build DIRECTORY` with these four binaries from
 the intended revision. It still runs native tests from this checkout.
@@ -48,7 +53,8 @@ Keep the matching lock and populated Blood package cache available.
 When using a local mirror, set the same absolute `BLOOD_PKG_OFFICIAL_REPO`
 and `BLOOD_PKG_CACHE` used to fetch the packages. The collector runs with
 a private home and local Git transport only.
-The optional `--probes` directory is the unmodified
+To include prerequisites, append `--probes "$work/evidence"` to the
+collector command. The directory must contain the unmodified
 [Blood probe run](../../PROGRESS/blood-runs.md). The collector checks its
 recorded files, target, compiler and outcomes. It retains a receipt, so
 keep the original probe directory too. Omitting it leaves prerequisites
@@ -70,6 +76,9 @@ The [plan](manifest.json) names both scripted games, inputs, sampling
 policy, owner checks and explicit exclusions. The collector writes
 `registration.json` before running the fixtures. It records the checkout,
 runner hashes, actual binary hashes, environment and timing resolution.
+The collector rechecks the revision, procedure files and executables during
+the run. Offline checks validate the registered identities and retained
+hashes without requiring the original checkout to be active.
 Archive attempts separately, including failed runs. A changed owner or
 plan requires a fresh run.
 

@@ -1,0 +1,224 @@
+namespace ichorplatform
+
+// Keep the half unit separate so even-sized physics samples retain exact MAD
+// without doubling a nanosecond count or rounding large integers to floats.
+priv fn midpoint(values: Vec<u64>) -> (u64, u64) {
+    let low = values[(values.len() - 1) / 2]
+    let span = values[values.len() / 2] - low
+    (low + span / 2, span % 2)
+}
+
+priv fn distribution(values: Vec<u64>) -> std.json.Value {
+    let ordered = values.clone()
+    ordered.sort()
+    let n = ordered.len()
+    let (center, half) = midpoint(ordered)
+    let deviations: Vec<u64> = []
+    for value in ordered {
+        deviations.push(if value > center { value - center - half } else { center - value })
+    }
+    deviations.sort()
+    let (whole, tail) = midpoint(deviations)
+    let mad: std.json.Value = if (half + tail) % 2 == 0 { num(whole + (half + tail) / 2) }
+        else { .Number { value: std.json.Number { text: "$whole.5" } } }
+    obj([("count", num(n)), ("max", num(ordered[n - 1])), ("mad", mad),
+         ("p50", num(ordered[(50 * n - 1) / 100])), ("p95", num(ordered[(95 * n - 1) / 100])),
+         ("p99", num(ordered[(99 * n - 1) / 100]))])
+}
+
+priv fn includes_all(actual: std.json.Value, required: std.json.Value) -> bool {
+    let entries = items(actual)
+    for entry in items(required) {
+        if !entries.contains(entry) { return false }
+    }
+    true
+}
+
+priv fn check_sample(plan: std.json.Value, fixture: std.json.Value, row: std.json.Value)
+    fails { std.sys.IoError } {
+    let request = field(fixture, "request")
+    let manifest = field(row, "manifest")
+    let compiler = field(plan, "compiler").as_str() ?? fail invalid("missing compiler")
+    let expected: Vec<(str, std.json.Value)> = [("source_revision", field(fixture, "id")), ("revision", field(request, "expected_revision")),
+        ("backend_revision", field(plan, "adapters.physics")), ("hz", field(plan, "clock.simulation_hz")),
+        ("build_revision", string("ichor.playback/v1/blood-$compiler"))]
+    for key in ["project_id", "content_generation", "genre", "seed"] {
+        expected.push((key.clone(), field(request, key)))
+    }
+    for (key, value) in expected {
+        if field(manifest, key) != value { fail invalid("fixture, adapter or settings drift") }
+    }
+    if field(row, "ticks") != field(request, "ticks") || field(row, "adapter") != field(plan, "adapters.render")
+        || !includes_all(field(manifest, "capabilities"), field(request, "required")) {
+        fail invalid("fixture, adapter or settings drift")
+    }
+    if (field(row, "playback_allocations").as_u64() ?? 0) == 0 {
+        fail invalid("missing or invalid playback allocation count")
+    }
+    for key in ["checkpoint", "audio", "frame_hash"] {
+        if !valid_hash(field(row, key)) { fail invalid("missing gameplay or render digest") }
+    }
+}
+
+priv fn measures(plan: std.json.Value, fixture: std.json.Value, rows: std.json.Value) -> std.json.Value
+    fails { std.sys.IoError } {
+    let samples = items(rows)
+    let warmup = field(plan, "sampling.warmup").as_u64() ?? fail invalid("missing warmup")
+    let repeats = field(plan, "sampling.repeats").as_u64() ?? fail invalid("missing repeats")
+    if repeats == 0 || samples.len() != warmup + repeats { fail invalid("wrong number of raw samples") }
+    for row in samples { check_sample(plan, fixture, row)? }
+    let stats = obj([])
+    let keys = timings()
+    for key in ["playback_allocations", "rss_after_bytes", "peak_rss_bytes"] { keys.push(key.clone()) }
+    for key in keys {
+        let values: Vec<u64> = []
+        let memory = key == "rss_after_bytes" || key == "peak_rss_bytes"
+        for i in 0..samples.len() {
+            let value = field(samples[i], key)
+            if key == "physics_ns" {
+                let steps = items(value)
+                if steps.len() != 8 { fail invalid("invalid CPU timings") }
+                for step in steps {
+                    let duration = step.as_u64() ?? fail invalid("invalid CPU timings")
+                    if i >= warmup { values.push(duration) }
+                }
+            } else if memory {
+                if i >= warmup { values.push(value.as_u64() ?? 0) }
+            } else {
+                let duration = value.as_u64() ?? fail invalid("invalid CPU timings")
+                if i >= warmup { values.push(duration) }
+            }
+        }
+        // A measured zero is below resolution, never a zero-cost operation.
+        stats = put(stats, key, if values.contains(0) { .Null } else { distribution(values) })
+    }
+    stats
+}
+
+priv fn playback_matches(sample: std.json.Value, reference: std.json.Value, mode: str) -> bool {
+    for key in ["manifest", "ticks", "checkpoint", "audio", "events"] {
+        let actual = field(sample, key)
+        if actual == .Null || !equivalent(actual, field(reference, key)) { return false }
+    }
+    if field(sample, "pending") != (.Bool { value: false }) { return false }
+    if mode != "fallback" && field(sample, "frame_hash") != field(reference, "frame_hash") { return false }
+    let size = field(sample, "capture_bytes")
+    let digest = field(sample, "capture_hash")
+    if mode == "trace" { return (size.as_u64() ?? 0) > 0 && valid_hash(digest) }
+    size == num(0) && digest == string("")
+}
+
+priv fn quality_matches(sample: std.json.Value, mode: str) -> bool {
+    let fallback = mode == "fallback"
+    field(sample, "requested") == string(if fallback { "neural" } else { "native" })
+        && field(sample, "effective") == string(if fallback { "spatial" } else { "native" })
+        && field(sample, "fallback") == string(if fallback { "neural unavailable, using native spatial" } else { "" })
+}
+
+priv fn observed_status(ok: bool, otherwise: str = "fail") -> std.json.Value {
+    string(if ok { "pass" } else { otherwise.clone() })
+}
+
+priv fn overhead(stats: std.json.Value) -> std.json.Value {
+    let trace = field(stats, "trace.playback_ns.p50").as_u64() ?? return .Null
+    let native = field(stats, "native.playback_ns.p50").as_u64() ?? return .Null
+    if trace >= native { return num(trace - native) }
+    .Number { value: std.json.Number { text: "-${native - trace}" } }
+}
+
+priv fn timing_metadata(plan: std.json.Value, env: std.json.Value) -> std.json.Value {
+    let device = field(env, "device")
+    let resolution = field(env, "resolution_ns")
+    let expected = put(put(field(plan, "clock"), "device", device), "resolution_ns", resolution)
+    let clocks = obj([])
+    for key in timings() {
+        let meta = field(env, "timing_lanes.$key")
+        let available = equivalent(meta, expected) && (resolution.as_u64() ?? 0) > 0
+            && !(device.as_str() ?? "").is_empty()
+        clocks = put(clocks, key, put(meta, "available", .Bool { value: available }))
+    }
+    for (key, reason) in [("gpu_completion_ns", "excluded, software adapter"),
+                          ("game_tick_ns", "playback duration includes other work")] {
+        clocks = put(clocks, key, obj([("available", .Bool { value: false }), ("reason", string(reason))]))
+    }
+    clocks
+}
+
+fn performance(out: str, plan: std.json.Value, env: std.json.Value, mut results: std.json.Value,
+               mut metrics: std.json.Value) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let memory = true
+    let parity = true
+    let quality = true
+    let clocks = timing_metadata(plan, env)
+    metrics = put(metrics, "timing_lanes", clocks)
+    let modes = items(field(plan, "sampling.modes"))
+    for fixture in items(field(plan, "fixtures")) {
+        let identity = field(fixture, "id").as_str() ?? fail invalid("missing fixture id")
+        let rows = obj([])
+        let stats = obj([])
+        for value in modes {
+            let mode = value.as_str() ?? fail invalid("missing mode")
+            let samples = read_json(std.path.join(out, "$identity-$mode.json"))?
+            let measured = measures(plan, fixture, samples)?
+            rows = put(rows, mode, samples)
+            stats = put(stats, mode, measured)
+            for key in timings() {
+                if field(measured, key) == .Null {
+                    clocks = put(clocks, key, put(field(clocks, key), "available", .Bool { value: false }))
+                    metrics = put(metrics, "timing_lanes", clocks)
+                }
+            }
+            for key in ["rss_after_bytes", "peak_rss_bytes"] {
+                if field(measured, key) == .Null { memory = false }
+            }
+        }
+        let reference = field(rows, "native.0")
+        for value in modes {
+            let mode = value.as_str() ?? fail invalid("missing mode")
+            for sample in items(field(rows, mode)) {
+                parity = parity && playback_matches(sample, reference, mode)
+                quality = quality && quality_matches(sample, mode)
+            }
+        }
+        let lane = if field(fixture, "request.genre") == string("roguelike") { "portable-2d" } else { "portable-3d" }
+        let events = includes_all(field(reference, "events"), field(fixture, "events"))
+        results = put(results, lane, observed_status(events))
+        metrics = put(metrics, identity, put(stats, "trace_minus_native_p50_ns", overhead(stats)))
+    }
+    let playback = field(clocks, "playback_ns.available") == .Bool { value: true }
+    let complete = true
+    for key in timings() {
+        if field(clocks, "$key.available") != (.Bool { value: true }) { complete = false }
+    }
+    let device = !(field(env, "device").as_str() ?? "").is_empty()
+    results = put(results, "capture-parity", if parity { observed_status(playback, "incomplete") } else { string("fail") })
+    results = put(results, "spatial-fallback", observed_status(quality))
+    results = put(results, "resident-samples", observed_status(memory, "incomplete"))
+    results = put(results, "raw-samples", observed_status(device, "incomplete"))
+    results = put(results, "cpu-lanes", observed_status(complete, "incomplete"))
+}
+
+fn lifecycle(out: str, mut results: std.json.Value) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let observed = read_json(std.path.join(out, "lifecycle.json"))?
+    let yes: std.json.Value = .Bool { value: true }
+    let rejected = field(observed, "rejected_required") == string("missing-capability:neural")
+    let lost = field(observed, "renderer_loss") == string("device-lost") && field(observed, "invalidated") == yes
+    let resumed = field(observed, "cancelled") == yes && field(observed, "resumed") == yes
+    results = put(results, "required-render-refusal", observed_status(rejected))
+    results = put(results, "renderer-loss", observed_status(lost))
+    results = put(results, "renderer-resume", observed_status(resumed))
+    for (name, key) in [("renderer-stop", "closed"), ("audio-disconnect", "audio_lost"),
+                        ("audio-resume", "audio_recovered"), ("audio-stop", "audio_closed")] {
+        results = put(results, name, observed_status(field(observed, key) == yes))
+    }
+}
+
+test "timing nearest ranks and median absolute deviation retain half units" {
+    let stats = distribution([9, 2, 3, 1])
+    assert field(stats, "p50") == num(2)
+    assert field(stats, "p95") == num(9)
+    assert field(stats, "p99") == num(9)
+    assert field(stats, "mad") == num(1)
+    assert field(distribution([1, 2, 2, 9]), "mad").encode() == "0.5"
+    assert field(distribution([1, 2, 3, 4, 9]), "mad") == num(1)
+}

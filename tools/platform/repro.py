@@ -10,9 +10,10 @@ import subprocess
 import time
 
 from check import (HASH, PLAN, ROOT, digest, files, installed_ticks, installation_history,
-                   package_comparison, save, staged_builds, target_snapshot)
-from ci.check import HEADLESS, command, production_binary, require, require_native
-from qualification.run import archive_digest, PLAN as TOOLCHAIN
+                   package_comparison, require, require_native, save, staged_builds, target_snapshot)
+
+TOOLCHAIN = json.loads((ROOT / "tools/qualification/manifest.json").read_bytes())
+HEADLESS = ("ichor", "ichord", "ichor-install")
 
 CASE = "ichorchecks.export test_release_update_and_rollback"
 ARGS = ["blood", "test", "integration/export_release_tests.blood", "--engine", "native", "--timeout", "2100", "--json"]
@@ -24,12 +25,32 @@ PROFILE = dict(id="ichor.linux-release-repro/v1", contracts=["QUAL-08", "CONTENT
                controls="remove paint root, change source and content, play installed A/B/A")
 
 
+def archive_digest(blood, target):
+    marker = blood.parent / ".archive-sha256"
+    require(marker.is_file(), f"missing installer checksum marker {marker}")
+    archive = marker.read_text().strip()
+    require(archive == TOOLCHAIN["archives"][target], "wrong release archive")
+    return archive
+
+
+def production_binary(path):
+    require(path.is_file() and not path.is_symlink() and os.access(path, os.X_OK), f"bad executable {path.name}")
+    data = path.read_bytes()
+    require(data, f"empty executable {path.name}")
+    for marker in (b"ichordev", b"ichorverify", b"ichorchecks", b"debug.fault.arm", b"debug.fault.inspect",
+                   b"fault.precommit", b"debug.source.run", b"debug.source.breakpoint",
+                   b"pkg/verify/", b"verify.spec", b"verify.Model.", b"ICHOR_MUTANT"):
+        require(marker not in data, f"{path.name} contains development marker {marker!r}")
+    return data
+
+
 def procedures():
-    paths = ["package.lock", "workspace.blood", "integration/cleanup.sh", "tools/ci/check.py",
-             "tools/qualification/run.py", "tools/qualification/manifest.json", "tools/platform/check.py",
+    paths = ["package.lock", "workspace.blood", "integration/cleanup.sh", "tools/ci/check.sh",
+             "tools/qualification/manifest.json", "tools/platform/check.py",
              "tools/platform/manifest.json", "tools/platform/repro.py",
              "docs/architecture/delivery/qualification-design.md", "docs/architecture/delivery/content-design.md"]
-    paths.extend(str(path.relative_to(ROOT)) for path in (ROOT / "integration").glob("*.blood"))
+    for folder in ("integration", "tools/ci/native"):
+        paths.extend(str(path.relative_to(ROOT)) for path in (ROOT / folder).glob("*.blood"))
     return {name: digest(ROOT / name) for name in paths}
 
 
@@ -43,13 +64,13 @@ def checked_revision(paths, revision=None):
     if revision is None:
         revision = git("rev-parse", "HEAD").decode().strip()
     require(git("cat-file", "-t", revision).strip() == b"commit", "not a procedure commit")
-    entries = git("ls-tree", "-rz", revision, "--", "integration", *paths)
+    entries = git("ls-tree", "-rz", revision, "--", "integration", "tools/ci/native", *paths)
     tree = {}
     for row in entries.split(b"\0"):
         if not row:
             continue
         header, name = row.decode().split("\t", 1)
-        if name in paths or (Path(name).parent == Path("integration") and name.endswith(".blood")):
+        if name in paths or (Path(name).parent in (Path("integration"), Path("tools/ci/native")) and name.endswith(".blood")):
             mode, kind, oid = header.split()
             require(kind == "blob" and mode in ("100644", "100755"), "unexpected procedure type")
             tree[name] = oid
@@ -72,11 +93,14 @@ def collect(out, build):
                         started_ns=time.time_ns())
     save(out / "registration.json", registration)
     env = dict(os.environ, BLOOD_NO_VERDICT_CACHE="1", ICHOR_BIN_DIR=str(build), ICHOR_DELIVERY_OUT=str(out))
-    try:
-        command(out / "native.json", *ARGS, env=env)
-    except subprocess.CalledProcessError:
-        # Recheck any retained pair before reporting a failed native run.
-        pass
+    # Preserve the verdict and recheck retained stages even after a failed run.
+    started = time.time_ns()
+    with (out / "native.json").open("xb") as stream, (out / "native.stderr").open("xb") as errors:
+        result = subprocess.run(ARGS, cwd=ROOT, env=env, stdout=stream, stderr=errors)
+    knobs = ("BLOOD_JOBS", "BLOOD_NO_VERDICT_CACHE", "ICHOR_REQUIRE_SOURCE_DEBUG")
+    record = dict(argv=ARGS, cwd=str(ROOT), output="native.json", env={k: env[k] for k in knobs if k in env},
+                  start_ns=started, end_ns=time.time_ns(), exit=result.returncode)
+    (out / "commands.jsonl").write_text(json.dumps(record) + "\n")
     require(procedures() == inputs and registration["revision"] == checked_revision(inputs),
             "procedure changed during test")
     require(binaries == {name: digest(build / name) for name in HEADLESS}
