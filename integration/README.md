@@ -51,10 +51,21 @@ platform gate.
 | graphics | [CPU editor settings](graphics_tests.blood) across restart and [Dawn](cinema_editor_tests.blood) through memory Rune and authenticated IPC |
 | rune, lldb, bundle, platform | [Host-specific pairs](../PROGRESS/native-parity.md) |
 
-The process drivers use Blood and ordinary system tools. Tests of existing
-Python tooling invoke the real command or use [narrow API adapters](fixtures/observe.py).
-Blood owns the inputs,
-actions and assertions. Record the selected revision, tool versions and any
+For standalone tooling and progress tests, build the native checkers outside
+the product directory. The [CI entry point](../tools/ci/check.sh) sets these
+paths automatically.
+
+```sh
+tools=$(mktemp -d)
+sh tools/ci/build-tools.sh "$tools" ichorci progress ichorplatform
+export ICHOR_CI_BIN="$tools/ichorci"
+export ICHOR_PROGRESS_BIN="$tools/progress"
+export ICHOR_PLATFORM_CHECK="$tools/ichorplatform"
+```
+
+The accounting and agent smoke cases test the existing Python benchmark.
+Its [adapter](fixtures/observe.py) returns observations to Blood assertions.
+Record the selected revision, tool versions and any
 unavailable gate with the [verification evidence](../PROGRESS/evidence.md).
 
 ### Mesh at the source limit

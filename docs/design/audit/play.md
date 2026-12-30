@@ -135,4 +135,4 @@ and focus loss. [Host tests](../../../player/host_tests.blood) return early
 without a smoke fixture. Keep editor controls out of shipped games. The
 [desktop bundle script](../../../tools/desktop/macos.sh) copies selected
 executables and resources. Inspect archives for docs and design media as
-well as the [production binary exclusions](../../../tools/ci/check.py).
+well as the [production binary exclusions](../../../tools/ci/native/scan.blood).

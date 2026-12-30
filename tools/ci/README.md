@@ -108,7 +108,7 @@ Compare `driver-inventory.json` with `tooling.json` and `smoke.json` or `process
   and binary hashes, and builds the planted fault separately. Native verdicts must
   cover every discovered name exactly once without skips or cached results.
   Blood 0.0.26 lists names before resolving case counts. Register seeded
-  workspace tests in [SEEDED](check.py) for all eight default seeds. Other
+  workspace tests in [the seeded fixture list](native/verdict.blood) for all eight default seeds. Other
   workspace tests must run one case each.
   The [debugger integration](../../tests/source_debug/README.md) requires both
   launches on the same breakpoint to stop, step and exit.
@@ -148,7 +148,7 @@ Run `blood pkg fetch`, then `sh tools/build.sh release` for the optimized CLI to
 `sh tools/build.sh desktop` for both Mac bundles too, or `sh tools/build.sh dev`
 for release tools plus the separate Debug pair. Keep incremental stores for editing.
 
-For CI parity, start in a fresh checkout with no `build/`. Use Python 3.10+, Git, curl,
+For CI parity, start in a fresh checkout with no `build/`. Use Git, curl, zip, unzip (including zipinfo), Python 3.10+ for the agent benchmark,
 tar and the [native prerequisites](../../docs/research/blood-setup.md). Full runs
 require [LLDB to launch a child](../../tests/source_debug/README.md). Ubuntu uses
 Clang and LLD 18, LLDB with its Python bindings and
@@ -171,8 +171,10 @@ git diff --exit-code HEAD -- package.lock
 export GITHUB_SHA=$(git rev-parse HEAD)
 export SUITE=full
 export ICHOR_REQUIRE_SOURCE_DEBUG=1
-python3 -B tools/qualification/run.py --out "$work/probes" --blood-src "$BLOOD_PKG_OFFICIAL_REPO"
-python3 -B tools/ci/check.py --full --out "$work/workspace"
+export ICHOR_CI_TOOLS="$work/tools"
+sh tools/ci/build-tools.sh "$ICHOR_CI_TOOLS" ichorci progress ichorplatform probes delivery policy
+"$ICHOR_CI_TOOLS/probes" --out "$work/probes" --blood-src "$BLOOD_PKG_OFFICIAL_REPO"
+sh tools/ci/check.sh --full --out "$work/workspace"
 git diff --exit-code HEAD -- package.lock
 ```
 
@@ -184,18 +186,26 @@ release build, leave release tag and signing credentials unset.
 ```sh
 if [ "$(uname -s)" = Darwin ]; then
     sh tools/desktop/macos.sh
-    python3 -B tests/speech/package.py
+    "$ICHOR_CI_TOOLS/ichorci" speech
 else
-    python3 -B tools/ci/advisories.py --native build
+    "$ICHOR_CI_TOOLS/policy" --native build
 fi
-python3 -B tools/ci/distribute.py build "$work/candidate" --scan "$work/workspace/release.json"
-python3 -B tools/ci/distribute.py verify "$work/candidate"
+"$ICHOR_CI_TOOLS/delivery" build "$work/candidate" --scan "$work/workspace/release.json"
+"$ICHOR_CI_TOOLS/delivery" verify "$work/candidate"
 ```
 
 See [record checks](../../AGENTS.md#records-and-generated-files) for local documentation
-and generator commands. Use `python3 -B -m unittest discover -s tools/ci -p 'test_*.py'`
-with PyYAML and
-`python3 -B -m unittest discover -s PROGRESS/tools -p 'test_*.py'` for the harnesses.
+and generator commands. The [native runner](native/main.blood) keeps tool
+packages outside the application workspace. The [policy checker](policy/)
+uses its own locked Blood YAML package. Its lock is regenerated in isolation
+and compared before offline fetch. Use curl 8.3+ for authenticated GitHub
+queries. After building the tools above, run the offline controls from the root.
+
+```sh
+for package in tools/ci/native tools/ci/policy tools/ci/delivery tools/qualification/runner tools/platform/native PROGRESS/native; do
+    (cd "$package" && blood check --frozen && blood lint --frozen && BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --frozen)
+done
+```
 
 ## Integrity and advisory coverage
 
@@ -207,7 +217,7 @@ with PyYAML and
 - The [cache](../../.github/actions/blood/action.yml) holds just the archive and
   source bundle. Its key includes OS, CPU, toolchain, lock, pins and setup scripts.
   PRs cannot save it. Never share compiled stores, credentials or test verdicts.
-- [Advisory scans](advisories.py) resolve immutable Actions pins to release tags and
+- [Advisory scans](policy/) resolve immutable Actions pins to release tags and
   check GitHub's reviewed and malware feeds. OSV checks the Blood source commit
   and, for Linux packages, the exact Ubuntu source package versions behind libraries
   reported by the ELF loader. High or critical findings, malware, any Blood commit
@@ -257,7 +267,7 @@ a window, GPU rendering, input or accessibility.
    when authorized to publish. The format is `vMAJOR.MINOR.PATCH` with an optional
    SemVer prerelease such as `v0.1.0-beta.1`. No build metadata suffix. The numeric
    version must match the source. The tag commit must be in `origin/main` history.
-3. Monitor both full builds and both download checks. [Promotion](release.py) rechecks
+3. Monitor both full builds and both download checks. [Promotion](delivery/release.blood) rechecks
    both manifests, versions, commit, suite, archive hashes and tag resolution.
    [GitHub Release creation](https://cli.github.com/manual/gh_release_create) requires
    the existing tag. It uses generated notes, marks prereleases and uploads the same
@@ -276,7 +286,7 @@ Never commit keys, add them to caches or print them. Configure only complete set
 | Above plus `MACOS_NOTARY_KEY_BASE64`, `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER_ID` | `notarized`. Single-line base64 of the App Store Connect team API key (.p8), key ID and issuer ID with notarization access. |
 
 Use a Mac runner with Xcode and Apple service access for distribution signing.
-[Signing](signing.py) uses a temporary keychain, hardened runtime and timestamps
+[Signing](delivery/signing.blood) uses a temporary keychain, hardened runtime and timestamps
 for Developer ID. Only the editor and speech helper request audio input.
 [Notarization](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 submits all shipped executables and staples both apps. Standalone tools use an

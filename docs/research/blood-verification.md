@@ -28,14 +28,14 @@ checks the independent thread, barrier and cancellation controls.
 
 Blood 0.0.26 separates discovery from execution. Run `blood test --list --json`
 without `--engine`. Each listed choice has zero cases and no observation.
-[CI](../../tools/ci/check.py) checks the names against a separate native run
+[CI](../../tools/ci/native/main.blood) checks the names against a separate native run
 and requires all eight default seeds (0–7) for each registered seeded test
 and one case for each ordinary test.
 
 A [seeded test](https://github.com/anomalyco/blood/blob/v0.0.26/docs/guide/testing.md#tests-and-assertions)
 with a trailing `mut t: std.Tape` and no other inputs besides the seed can
 run natively. Use the VM to shrink and replay taped failures. The
-[B-01 probe](../../tools/qualification/run.py) checks the clean native run,
+[B-01 probe](../../tools/qualification/runner/) checks the clean native run,
 the planted failure on seed zero and the refusal of native taped replay.
 It replays both original and reduced witnesses in the VM before and after
 the fix. Follow [CI reproduction](../../tools/ci/README.md#reproduce-locally)

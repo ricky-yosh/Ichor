@@ -32,7 +32,7 @@ jobs:
   plan:
     if: inputs.mode != 'linux-desktop'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     outputs:
       hosts: ${{ steps.plan.outputs.hosts }}
       package: ${{ steps.plan.outputs.package }}
@@ -42,12 +42,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ github.ref_type == 'tag' && '0' || '2' }}
+      - uses: ./.github/actions/blood
+      - name: Build planning and progress tools
+        run: sh tools/ci/build-tools.sh "$RUNNER_TEMP/tools" delivery progress
       - name: Check version, release ancestry and target selection
         id: plan
         env:
           PLATFORM: ${{ inputs.platform || 'both' }}
         run: |
-          python3 -B tools/ci/release.py
+          "$RUNNER_TEMP/tools/delivery" plan
           case "$PLATFORM" in
             both) hosts='["ubuntu-24.04","macos-15"]' ;;
             linux) hosts='["ubuntu-24.04"]' ;;
@@ -63,15 +66,15 @@ jobs:
       - name: Check whitespace and progress records
         run: |
           git diff --check HEAD^ HEAD
-          python3 -B PROGRESS/tools/implementation.py
-          python3 -B PROGRESS/tools/render.py --check
-          python3 -B PROGRESS/tools/queue.py --check
-          python3 -B -m unittest discover -s PROGRESS/tools -p 'test_*.py'
+          "$RUNNER_TEMP/tools/progress" implementation
+          "$RUNNER_TEMP/tools/progress" render --check
+          "$RUNNER_TEMP/tools/progress" queue --check
+          (cd PROGRESS/native && blood check --frozen && blood lint --frozen && BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --frozen)
 
   policy:
     if: inputs.mode != 'linux-desktop'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -84,17 +87,22 @@ jobs:
           (cd "$RUNNER_TEMP" && echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum --check --strict)
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
-      - name: Exercise CI and packaging harnesses
+      - uses: ./.github/actions/blood
+      - name: Exercise CI, policy and packaging controls
         run: |
-          if ! /usr/bin/python3 -c 'import yaml'; then
+          if ! command -v zip || ! command -v zipinfo || ! command -v unzip; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends python3-yaml
+            sudo apt-get install -y --no-install-recommends zip unzip
           fi
-          /usr/bin/python3 -B -m unittest discover -s tools/ci -p 'test_*.py'
+          sh tools/ci/build-tools.sh "$RUNNER_TEMP/tools" ichorci policy
+          "$RUNNER_TEMP/tools/ichorci" lock
+          for package in tools/ci/native tools/ci/policy tools/ci/delivery tools/qualification/runner tools/platform/native; do
+            (cd "$package" && blood check --frozen && blood lint --frozen && BLOOD_NO_VERDICT_CACHE=1 blood test --engine native --frozen)
+          done
       - name: Scan pinned Actions and Blood against GitHub advisories and OSV
         env:
           GH_TOKEN: ${{ github.token }}
-        run: /usr/bin/python3 -B tools/ci/advisories.py
+        run: '"$RUNNER_TEMP/tools/policy"'
 
   check:
     needs: plan
@@ -130,10 +138,20 @@ jobs:
             sudo apt-get install -y --no-install-recommends lldb python3-lldb-18
           fi
           /usr/bin/lldb --version
+      - name: Build native checkers outside the product tree
+        run: |
+          tools=(ichorci)
+          if [[ "$SUITE" != package ]]; then tools+=(progress ichorplatform); fi
+          if [[ "$SUITE" == full ]]; then tools+=(probes); fi
+          if [[ "$SUITE" != focused ]]; then
+            tools+=(delivery)
+            if [[ "$RUNNER_OS" == Linux ]]; then tools+=(policy); fi
+          fi
+          sh tools/ci/build-tools.sh "$RUNNER_TEMP/tools" "${tools[@]}"
       - name: Qualify the pinned compiler
         if: env.SUITE == 'full'
         run: |
-          python3 -B -u tools/qualification/run.py --out "$RUNNER_TEMP/ichor-evidence/probes" \
+          "$RUNNER_TEMP/tools/probes" --out "$RUNNER_TEMP/ichor-evidence/probes" \
             --blood-src "$BLOOD_PKG_OFFICIAL_REPO"
       - name: Run native checks and build once
         env:
@@ -141,20 +159,20 @@ jobs:
         run: |
           flags=()
           if [[ "$SUITE" != focused ]]; then flags+=("--$SUITE"); fi
-          python3 -B tools/ci/check.py "${flags[@]}" --out "$RUNNER_TEMP/ichor-evidence/workspace"
+          ICHOR_CI_TOOLS="$RUNNER_TEMP/tools" sh tools/ci/check.sh "${flags[@]}" --out "$RUNNER_TEMP/ichor-evidence/workspace"
           git diff --exit-code HEAD -- package.lock
       - name: Scan linked Ubuntu libraries
         if: runner.os == 'Linux' && needs.plan.outputs.package == 'true'
-        run: python3 -B tools/ci/advisories.py --native build
+        run: '"$RUNNER_TEMP/tools/policy" --native build'
       - name: Assemble and check desktop bundles before signing
         if: runner.os == 'macOS' && needs.plan.outputs.package == 'true'
         run: |
           sh tools/desktop/macos.sh
-          python3 -B tests/speech/package.py
+          "$RUNNER_TEMP/tools/ichorci" speech
       - name: Package CLI or ad-hoc development applications
         if: needs.plan.outputs.package == 'true' && (runner.os != 'macOS' || env.RELEASE_TAG == '')
         run: |
-          python3 -B tools/ci/distribute.py build "$RUNNER_TEMP/candidate" \
+          "$RUNNER_TEMP/tools/delivery" build "$RUNNER_TEMP/candidate" \
             --scan "$RUNNER_TEMP/ichor-evidence/workspace/release.json"
       - name: Package macOS release with configured credentials
         if: runner.os == 'macOS' && github.event_name == 'push' && github.ref_type == 'tag'
@@ -165,7 +183,7 @@ jobs:
           MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
           MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
         run: |
-          python3 -B tools/ci/distribute.py build "$RUNNER_TEMP/candidate" \
+          "$RUNNER_TEMP/tools/delivery" build "$RUNNER_TEMP/candidate" \
             --scan "$RUNNER_TEMP/ichor-evidence/workspace/release.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: needs.plan.outputs.package == 'true'
@@ -208,15 +226,19 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/actions/blood/
-            /tools/ci/
+            /tools/ci/build-tools.sh
+            /tools/ci/install.sh
+            /tools/ci/production-markers.txt
+            /tools/ci/delivery/
             /tools/qualification/manifest.json
-            /tools/qualification/run.py
             /tools/speech/Info.plist
             /engine/support/records.blood
             /LICENSE
             /workspace.blood
             /package.lock
       - uses: ./.github/actions/blood
+      - name: Compile the independent delivery verifier
+        run: sh tools/ci/build-tools.sh "$RUNNER_TEMP/tools" delivery
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: candidate-${{ matrix.os }}
@@ -226,7 +248,7 @@ jobs:
         id: receipt
         working-directory: ${{ runner.temp }}
         run: |
-          python3 -B "$GITHUB_WORKSPACE/tools/ci/distribute.py" verify "$RUNNER_TEMP/download"
+          "$RUNNER_TEMP/tools/delivery" verify "$RUNNER_TEMP/download"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: product
         with:
@@ -258,7 +280,7 @@ jobs:
     needs: [plan, verify]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:
@@ -270,9 +292,12 @@ jobs:
           pattern: verified-Ichor-*
           path: ${{ runner.temp }}/verified
           digest-mismatch: error
+      - uses: ./.github/actions/blood
+      - name: Compile the promotion checker
+        run: sh tools/ci/build-tools.sh "$RUNNER_TEMP/tools" delivery
       - name: Check both verified receipts against this tag and every final byte
         id: promotion
-        run: python3 -B tools/ci/release.py --collect "$RUNNER_TEMP/verified" "$RUNNER_TEMP/assets"
+        run: '"$RUNNER_TEMP/tools/delivery" collect "$RUNNER_TEMP/verified" "$RUNNER_TEMP/assets"'
       - name: Publish the checked assets and generated notes
         env:
           GH_TOKEN: ${{ github.token }}
