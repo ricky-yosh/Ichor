@@ -15,19 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 def ci(operation, data, root):
-    from ci import check
     from qualification import run
 
-    if operation == "lock":
-        return check.validate_lock(data)
-    if operation == "fresh":
-        return check.require_fresh(data["verdict"], data["count"])
-    if operation == "native":
-        return check.require_native(data["verdict"], data["selected"])
-    if operation == "coverage":
-        return check.require_coverage(data["selected"], check.driver_coverage(), data["groups"])
-    if operation == "inventory":
-        return check.parse_coverage(data)
     if operation == "archive":
         return run.archive_digest(root / "blood", data)
     if operation == "attempt":

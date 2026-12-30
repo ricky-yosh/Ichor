@@ -1,0 +1,93 @@
+namespace ichorci
+
+priv fn scan_error(message: str) -> std.sys.IoError {
+    std.sys.IoError { kind: .Invalid, path: message.clone() }
+}
+
+priv fn has_marker(data: [u8], marker: str) -> bool {
+    std.bytes.find(data, 0, data.len, marker) < data.len
+}
+
+priv fn path_test(flag: str, path: str) -> bool
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("test")
+    cmd.args = [flag.clone(), path.clone()]
+    std.sys.Process.run_status(cmd)?.status is .Code { code: 0 }
+}
+
+fn production_hash(path: str) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    // Fs.stat does not follow links. POSIX test checks access for the current user.
+    if !(std.sys.Fs.stat(path)?.kind is .File) || !path_test("-x", path)? {
+        fail scan_error("bad executable $path")
+    }
+    let data = std.sys.Fs.read(path)?
+    if data.is_empty() { fail scan_error("empty executable $path") }
+    let policy = if std.sys.Fs.exists("tools/ci/production-markers.txt")? {
+        "tools/ci/production-markers.txt"
+    } else { "../production-markers.txt" }
+    let bytes = std.sys.Fs.read(policy)?
+    if std.enc.hex_32(std.crypto.sha256(bytes)) != "57e77104b90b07d77e4e1c30c56ac6ab5d298ae6c6050ae1809df01a3d381cc7" {
+        fail scan_error("unexpected production marker policy")
+    }
+    let markers = (bytes.to_str() ?? fail scan_error(policy)).lines()
+    for marker in markers {
+        if has_marker(data, marker) { fail scan_error("$path contains development marker $marker") }
+    }
+    std.enc.hex_32(std.crypto.sha256(data))
+}
+
+fn release_files(build: str, editor: bool) -> Map<str, str>
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let regular: Vec<str> = ["ichor", "ichord", "ichor-install"]
+    if editor {
+        regular.push("ichor-editor")
+        regular.push("ichor-player")
+    }
+    let entries = std.sys.Fs.list(build)?
+    if entries.len() != regular.len() + 2 { fail scan_error("unexpected build contents") }
+    for entry in entries {
+        if !(entry.kind is .File) ||
+            (!regular.contains(entry.name) && entry.name != "ichord-dev" && entry.name != "ichor-debug") {
+            fail scan_error("unexpected build contents")
+        }
+    }
+    // Positive controls catch empty or stripped Debug builds.
+    if !has_marker(std.sys.Fs.read("$build/ichord-dev")?, "debug.fault.arm") {
+        fail scan_error("missing dev fault control")
+    }
+    if !has_marker(std.sys.Fs.read("$build/ichor-debug")?, "ichordev") {
+        fail scan_error("missing debug CLI control")
+    }
+    let hashes: Map<str, str> = []
+    for name in regular { hashes.insert(name.clone(), production_hash("$build/$name")?) }
+    hashes
+}
+
+priv fn source_row(root: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let digest = std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("$root/$path")?))
+    "$digest  ./$path\n"
+}
+
+priv fn source_rows(root: str, scopes: Vec<str>) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let rows: Vec<str> = [source_row(root, "workspace.blood")?, source_row(root, "package.lock")?]
+    for scope in scopes {
+        for entry in std.fs_ops.walk_dir("$root/$scope")? {
+            if entry.is_dir { continue }
+            let kind = std.sys.Fs.stat(entry.path)?.kind
+            if kind is .File || (kind is .Symlink && path_test("-f", entry.path)?) {
+                rows.push(source_row(root, entry.path[root.len() + 1..entry.path.len()])?)
+            }
+        }
+    }
+    rows.sort()
+    let result = ""
+    for row in rows { result.push(row) }
+    result
+}
+
+fn source_manifest(scopes: Vec<str>) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    source_rows(".", scopes)?
+}

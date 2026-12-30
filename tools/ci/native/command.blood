@@ -1,0 +1,76 @@
+namespace ichorci
+
+@derive(std.Json)
+struct CommandRecord {
+    argv: Vec<str>,
+    cwd: str,
+    output: str,
+    env: Map<str, str>,
+    start_ns: i64,
+    end_ns: i64,
+    exit: i64,
+}
+
+priv fn command_env(mut cmd: std.sys.Command, overrides: Vec<(str, str)>) -> Map<str, str>
+    needs { std.sys.Env } fails { std.sys.IoError } {
+    let changes: Map<str, str> = []
+    for (key, value) in overrides {
+        if key.is_empty() || key.contains("=") { fail std.sys.io(.Invalid, "environment key") }
+        changes.insert(key.clone(), value.clone())
+    }
+    if !changes.is_empty() {
+        let entries: Vec<str> = []
+        for (key, value) in std.sys.Env.vars() {
+            if !changes.contains(key) { entries.push("$key=$value") }
+        }
+        for key in changes.keys_view() {
+            if changes.lookup(key) is .Some(value) { entries.push("$key=$value") }
+        }
+        cmd.env = .Some(entries)
+    }
+    let recorded: Map<str, str> = []
+    for key in ["BLOOD_JOBS", "BLOOD_NO_VERDICT_CACHE", "ICHOR_REQUIRE_SOURCE_DEBUG"] {
+        if changes.lookup(key) is .Some(value) { recorded.insert(key.clone(), value) }
+        else if std.sys.Env.var(key) is .Some(value) { recorded.insert(key.clone(), value) }
+    }
+    recorded
+}
+
+fn command(out: str, file: str, args: Vec<str>, cwd: str = "", env: Vec<(str, str)> = []) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.is_empty() || (std.path.file_name(file) ?? "") != file || file.is_empty() || file == "commands.jsonl" {
+        fail std.sys.io(.Invalid, "command or output name")
+    }
+    let path = std.path.join(out, file)
+    let log = std.path.join(out, "commands.jsonl")
+    let cmd = std.sys.command(args[0])
+    for i in 1..args.len() { cmd.args.push(args[i].clone()) }
+    cmd.cwd = if cwd.is_empty() { std.sys.Fs.resolve(".")? } else { cwd.clone() }
+    let recorded = command_env(mut cmd, env)?
+    // Stream directly to evidence so long test runs cannot overflow capture buffers.
+    cmd.stdout = .File { path: path.clone() }
+    cmd.stderr = if file.ends_with(".json") {
+        .File { path: std.path.with_extension(path, "stderr") ?? fail std.sys.io(.Invalid, file) }
+    } else { .MergeStdout }
+
+    std.sys.Stdio.write_out("+ ${args[0]} ($file)\n")?
+    let start = std.sys.Clock.wall().ns
+    let result = std.sys.Process.run_status(cmd)?
+    let end = std.sys.Clock.wall().ns
+    let exit: i64 = match result.status {
+        .Code { code } => code.to_i64(),
+        .Signal { number } => -number.to_i64(),
+        .Unknown => -1,
+    }
+    let record = CommandRecord {
+        argv: args.clone(), cwd: cmd.cwd, output: file.clone(), env: recorded, start_ns: start, end_ns: end, exit,
+    }
+    let fd = std.sys.Fs.open(log, .Append)?
+    let written = try std.sys.Fs.write_all(fd, "${std.json.encode(record)}\n")
+    std.sys.Fs.close(move fd)?
+    if written is .Err(error) { fail error }
+    if exit != 0 { fail std.sys.io(.Invalid, "Command failed ($exit). See $file in diagnostic evidence.") }
+    let bytes = std.sys.Fs.read(path)?
+    if file.ends_with(".json") { return bytes.to_str() ?? fail std.sys.io(.Invalid, file) }
+    std.text.from_utf8_lossy(bytes)
+}
