@@ -31,6 +31,9 @@ To try both games with original music and sound effects, run
 `python3 tools/desktop/examples.py "$HOME/Ichor Examples"` with a new
 folder. [Open an editable project or install a game](docs/examples/editable-games.md#try-both-games-with-sound).
 
+To explore the editor first, [build the Harborlight scene](docs/examples/harborlight.md).
+Select the sailboat, compare two views and scrub across three camera shots.
+
 ## Start from a terminal
 
 To try a smaller example, create the starter in a new directory. For
