@@ -1,0 +1,218 @@
+namespace probes
+
+@derive(std.Json)
+priv struct Discovery {
+    listing: bool, ok: bool, exit_code: u64, listed: u64, picked: u64,
+    executed: u64, passed: u64, failed: u64, cached: u64, skipped: u64, refused: u64, omitted: u64,
+    refusals: Vec<str>, choices: Vec<ListedChoice>,
+}
+
+@derive(std.Json)
+priv struct ListedChoice {
+    name: str, cases: u64, observation: std.json.Value, cached: bool, refusal: str,
+}
+
+// Discovery records names only. A listed choice must have no execution evidence.
+priv fn listed_names(report: Discovery) -> Set<str> fails { Problem } {
+    require(report.ok && report.listing && report.exit_code == 0 && report.listed > 0
+        && report.listed == report.picked && report.listed == report.choices.len()
+        && report.refusals.is_empty() && report.executed == 0 && report.passed == 0
+        && report.failed == 0 && report.cached == 0 && report.skipped == 0
+        && report.refused == 0 && report.omitted == 0, "invalid test discovery")?
+    let names: Set<str> = Set.new()
+    for item in report.choices {
+        require(item.cases == 0 && item.observation is .Null && !item.cached
+            && item.refusal.is_empty() && !item.name.is_empty(), "invalid listed choice")?
+        require(names.insert(item.name.clone()), "duplicate test names")?
+    }
+    names
+}
+
+@derive(std.Json)
+priv struct Refusal { refusal: str }
+
+@derive(std.Json)
+priv struct RefusedReplay { refused: u64, executed: u64, choices: Vec<Refusal> }
+
+@derive(std.Json)
+priv struct Witnesses { original: str, reduced: str, probes: u64 }
+
+priv fn diagnostics(mut run: Run)
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { Problem, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let grid = "${run.cwd}/boot/grid.blood"
+    let original = std.sys.Fs.read_text(grid)?
+    let bad = original.replace("width: u64 = 25", "width: u64 = true")
+    std.sys.write_text(grid, bad)?
+    std.sys.write_text("${run.out}/bad-type.blood", bad)?
+    let checked = invoke(mut run, ["blood", "check", "--json"], Options { code: .Some(1) })?
+    let result = std.json.decode<Check>(checked.stdout)?
+    require(!result.ok && result.diagnostics.len() == 1, "expected one source diagnostic")?
+    for part in ["type_mismatch", "boot.grid.cells", "boot/grid.blood:4:22"] {
+        require(result.diagnostics[0].contains(part), "source diagnostic drift")?
+    }
+    let rounding = original.replace("(rows + width - 1)", "rows")
+    std.sys.write_text(grid, rounding)?
+    std.sys.write_text("${run.out}/bad-rounding.blood", rounding)?
+    let names: Vec<str> = ["boot.grid.fit"]
+    let plan = run.plan.controls.clone()
+    let args: Vec<str> = ["-k", "fit", "--seed", "${plan.seed}"]
+    let native = tests(mut run, names, args, "native", 1, true)?
+    let failure = native.choices[0].observation
+    require(failure.seed == .Some(plan.seed) && failure.detail.contains("525 < 535"), "native failure drift")?
+    let failed = tests(mut run, names, args, "vm", 1, true)?
+    let obs = failed.choices[0].observation
+    require(obs.probes > 0 && obs.original.ends_with("_535") && obs.reduced.ends_with("_1"),
+        "unexpected seed or reduction")?
+    // Native can run the tape, but replaying either witness requires the VM.
+    let replay_args: Vec<str> = ["blood", "test", "--replay", obs.original.clone(), "--engine", "native", "--json"]
+    let denied = invoke(mut run, replay_args, Options { code: .Some(2) })?
+    let refused = std.json.decode<RefusedReplay>(denied.stdout)?
+    require(refused.refused == 1 && refused.executed == 0 && refused.choices.len() == 1
+        && refused.choices[0].refusal == "taped replay tests require VM execution",
+        "native unexpectedly accepted taped replay")?
+    for broken in [true, false] {
+        if !broken { std.sys.write_text(grid, original)? }
+        for (token, expected) in [(obs.original.clone(), "525 < 535"), (obs.reduced.clone(), "0 < 1")] {
+            let replay = tests(mut run, names, ["--replay", token.clone()], "vm", 1, broken)?
+            let choice = replay.choices[0]
+            require(replay.replay == .Some(token.clone()) && choice.replay_passed != broken, "unconsumed token")?
+            if broken { require(choice.observation.detail == "assertion_failed: $expected", "failure drift")? }
+        }
+    }
+    let _ = tests(mut run, names, ["-k", "fit", "--seeds", plan.seeds.clone()], "vm", 100, false)?
+    metric(mut run, "replay", Witnesses { original: obs.original.clone(), reduced: obs.reduced.clone(), probes: obs.probes })?
+}
+
+@derive(std.Json, Eq)
+priv struct Binding { inputs: Map<str, str>, binary: str, symbols: Map<str, str> }
+
+priv fn binding(source: str, binary: str) -> Binding
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    Binding { inputs: files(source)?, binary: digest(binary)?, symbols: files("$binary.dSYM")? }
+}
+
+fn inspect(output: std.sys.Output) -> str {
+    let text = output.stdout
+    if output.stderr.contains("Cannot launch") || text.contains("Cannot launch") { return "launch-failed" }
+    if output.status != (.Code { code: 0 }) || output.stderr.contains("error:") || text.contains("error:") {
+        return "lldb-failed"
+    }
+    if !text.contains("grid.blood:6:") { return "unresolved" }
+    if !text.contains("stop reason = breakpoint") || !text.contains("boot.grid.cells") { return "bound-only" }
+    let locals = text.split("(lldb) frame variable").get(1) ?? ""
+    let rows = false
+    for line in locals.split("(lldb) continue")[0].lines() {
+        if line.trim().ends_with("rows = 26") { rows = true }
+    }
+    if !text.contains("boot.main") || !rows { return "stack-or-locals-unavailable" }
+    if !text.contains("exited with status = 0 ") { return "incomplete" }
+    "inspected"
+}
+
+priv fn debug(mut run: Run, binary: str, identity: Binding) -> str
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { Problem, std.sys.IoError } {
+    // Reject stale inputs, symbols or executables before starting LLDB.
+    let current = binding("${run.cwd}/boot", binary)?
+    if current != identity { return "stale" }
+    if locate(run.path, "lldb").is_none() { return "missing-lldb" }
+    let argv = debug_args(binary, run.mac)
+    inspect(invoke(mut run, argv, Options { code: .None, timeout: 60 })?)
+}
+
+fn debug_args(binary: str, mac: bool) -> Vec<str> {
+    let argv: Vec<str> = ["lldb", "--no-lldbinit", "--batch"]
+    if !mac {
+        argv.push("-o")
+        argv.push("settings set target.disable-aslr false")
+    }
+    for instruction in ["breakpoint set --file grid.blood --line 6", "run 26",
+        "thread backtrace", "frame variable", "continue"] {
+        argv.push("-o")
+        argv.push(instruction.clone())
+    }
+    argv.push("--")
+    argv.push(binary.clone())
+    argv
+}
+
+@derive(std.Json, Eq)
+priv struct PackageReceipt { path: str, mode: str, sha256: str }
+
+priv fn package_boot(mut run: Run, label: str, expected: str) -> PackageReceipt
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { Problem, std.sys.IoError } {
+    let binary = build(mut run, "boot.main", "packages/$label/boot", ["--release"])?
+    let folder = "${run.out}/packages/$label"
+    let args: Vec<str> = ["./boot", run.plan.controls.input.clone()]
+    let result = invoke(mut run, args, Options { cwd: folder.clone() })?
+    require(result.stdout == expected, "package output")?
+    let entries = std.sys.Fs.list(folder)?
+    require(entries.len() == 1 && entries[0].name == "boot", "unexpected package files")?
+    let bits = std.sys.Fs.stat(binary)?.mode.to_u64()
+    let mode = "0o${bits / 64 % 8}${bits / 8 % 8}${bits % 8}"
+    let receipt = PackageReceipt { path: "boot", mode, sha256: digest(binary)? }
+    save("${run.out}/$label.json", receipt)?
+    if run.mac {
+        let _ = cmd(mut run, ["xcrun", "vtool", "-show-build", binary.clone()])?
+        let _ = cmd(mut run, ["otool", "-L", binary.clone()])?
+    } else {
+        let _ = cmd(mut run, ["readelf", "-d", binary.clone()])?
+    }
+    receipt
+}
+
+priv fn symbol_build(mut run: Run, label: str, variant: str) -> (str, Binding)
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { Problem, std.sys.IoError, std.json.Bad } {
+    let key = "$label-$variant"
+    let binary = build(mut run, "boot.main", "symbols/$key", ["--$variant", "--symbols"])?
+    let args: Vec<str> = [binary.clone(), run.plan.controls.input.clone()]
+    let output = cmd(mut run, args)?
+    require(output == run.plan.controls.before, "wrong executable output")?
+    let identity = binding("${run.cwd}/boot", binary)?
+    save("${run.out}/$key.json", identity)?
+    let status = debug(mut run, binary, identity)?
+    metric(mut run, key, status)?
+    (binary, identity)
+}
+
+priv fn boot_build(mut run: Run, label: str) -> PackageReceipt
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { Problem, std.sys.IoError, std.Malformed, std.json.Bad } {
+    reset(mut run, label, "boot")?
+    let listing = cmd(mut run, ["blood", "test", "--list", "--json"])?
+    let names = listed_names(std.json.decode<Discovery>(listing)?)?
+    require(names.len() == 2 && names.contains("boot.grid.boundary") && names.contains("boot.grid.fit"), "missing test")?
+    let _ = tests(mut run, ["boot.grid.boundary"], ["-k", "boundary"], "native", 1, false)?
+    let _ = tests(mut run, ["boot.grid.fit"], ["-k", "fit"], "native", 8, false)?
+    if label == "first" { diagnostics(mut run)? }
+    finish(mut run, [])?
+    let (dev, _) = symbol_build(mut run, label, "dev")?
+    let (release, identity) = symbol_build(mut run, label, "release")?
+    let plan = run.plan.controls.clone()
+    let raw = package_boot(mut run, label, plan.before)?
+    if label == "first" {
+        require(debug(mut run, dev, identity)? == "stale", "accepted stale binary")?
+        let grid = "${run.cwd}/boot/grid.blood"
+        let edited = std.sys.Fs.read_text(grid)?.replace("width: u64 = 25", "width: u64 = 16")
+        std.sys.write_text(grid, edited)?
+        std.sys.write_text("${run.out}/edited.blood", edited)?
+        require(debug(mut run, release, identity)? == "stale", "accepted stale source")?
+        let rejections: Vec<str> = ["wrong executable", "edited dependency"]
+        metric(mut run, "stale_rejections", rejections)?
+        let changed = package_boot(mut run, "edited", plan.after)?
+        require(changed.sha256 != raw.sha256, "unchanged executable")?
+    }
+    raw
+}
+
+fn toolchain(mut run: Run)
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { Problem, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let baseline = boot_build(mut run, "first")?
+    let clean = boot_build(mut run, "clean")?
+    require(clean == baseline, "clean build changed normalized package")?
+    metric(mut run, "package", clean)?
+}

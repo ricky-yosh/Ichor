@@ -1,0 +1,209 @@
+namespace probes
+
+@derive(std.Json)
+struct Controls { seed: u64, seeds: str, input: str, before: str, after: str }
+
+@derive(std.Json)
+struct Plan {
+    scope: str, targets: Vec<str>, compiler: str, source: str, archives: Map<str, str>,
+    controls: Controls, expected: Map<str, Vec<str>>, excluded: Vec<str>,
+}
+
+struct Run {
+    out: str, source: str, scratch: str, plan: Plan, path: str, mac: bool,
+    cwd: str = "", env: Map<str, str> = [], gate: str = "setup", index: u64 = 0,
+    metrics: Map<str, std.json.Value> = [],
+}
+
+struct Problem { message: str }
+
+fn require(condition: bool, message: str) fails { Problem } {
+    if !condition { fail Problem { message: message.clone() } }
+}
+
+fn metric<T: std.Json>(mut run: Run, key: str, data: T) fails { std.json.Bad } {
+    run.metrics.insert(key.clone(), std.json.Value.parse(std.json.encode(data))?)
+}
+
+fn save<T: std.Json>(path: str, data: T) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    std.json.encode_pretty_into(data, .{}, mut bytes)
+    bytes.push_str("\n")
+    std.sys.Fs.write_atomic(path, bytes)?
+}
+
+fn digest(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    "sha256:${std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(path)?))}"
+}
+
+priv fn inventory(folder: str, prefix: str, mut hashes: Map<str, str>)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    for item in std.sys.Fs.list(folder)? {
+        let file = "$folder/${item.name}"
+        let key = "$prefix${item.name}"
+        if item.kind == .Dir {
+            inventory(file, "$key/", mut hashes)?
+        } else if item.kind == .File {
+            hashes.insert(key, digest(file)?)
+        } else {
+            fail std.sys.io(.Invalid, file)
+        }
+    }
+}
+
+fn files(folder: str) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hashes: Map<str, str> = []
+    // Some targets keep symbols inside the executable instead of producing a dSYM.
+    if std.sys.Fs.exists(folder)? { inventory(folder, "", mut hashes)? }
+    hashes
+}
+
+fn copy_tree(source: str, dest: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir(dest)?
+    for item in std.sys.Fs.list(source)? {
+        let from = "$source/${item.name}"
+        let to = "$dest/${item.name}"
+        if item.kind == .Dir {
+            copy_tree(from, to)?
+        } else {
+            let _ = std.sys.Fs.copy_file(from, to)?
+        }
+    }
+}
+
+fn locate(path: str, program: str) -> Option<str> needs { std.sys.Fs } {
+    for dir in path.split(":") {
+        let candidate = "$dir/$program"
+        let resolved = std.sys.Fs.resolve(candidate) ?? continue
+        let info = std.sys.Fs.stat(resolved) ?? continue
+        if info.kind == .File && info.mode & 73 != 0 { return .Some(candidate) }
+    }
+    .None
+}
+
+struct Options {
+    cwd: str = "", stdin: str = "", code: Option<u8> = .Some(0),
+    disconnect: bool = false, timeout: u64 = 300,
+}
+
+@derive(std.Json)
+priv struct Log {
+    cwd: str, env: Map<str, str>, argv: Vec<str>, stdin: str, expected_exit: Option<u8>,
+    started_ns: i64, ended_ns: Option<i64> = .None, exit: Option<i64> = .None,
+    stdout: Option<str> = .None, stderr: Option<str> = .None,
+    @std.Json(omit_empty) stdout_pipe: Option<str> = .None,
+    @std.Json(omit_empty) launch_error: Option<str> = .None,
+    @std.Json(omit_empty) timed_out: Option<bool> = .None,
+    @std.Json(omit_empty) timeout_seconds: Option<u64> = .None,
+}
+
+fn invoke(mut run: Run, argv: Vec<str>, options: Options) -> std.sys.Output
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { Problem, std.sys.IoError } {
+    run.index += 1
+    let prefix = if run.index < 10 { "00" } else if run.index < 100 { "0" } else { "" }
+    let name = "$prefix${run.index}-${run.gate}.json"
+    let path = "${run.out}/logs/$name"
+    let command = std.sys.argv_command(argv)
+    command.stdout = .Capture
+    command.cwd = if options.cwd.is_empty() { run.cwd.clone() } else { options.cwd.clone() }
+    command.timeout_ns = options.timeout * 1_000_000_000
+    let env: Vec<str> = []
+    for key in run.env.keys_view() {
+        if run.env.lookup(key) is .Some(value) { env.push("$key=$value") }
+    }
+    command.env = .Some(env)
+    let log = Log { cwd: command.cwd.clone(), env: run.env.clone(), argv: argv.clone(),
+        stdin: options.stdin.clone(), expected_exit: options.code, started_ns: std.sys.Clock.wall().ns }
+    if options.disconnect { log.stdout_pipe = .Some("reader closed before input") }
+    save(path, log)?
+    // POSIX spawn may resolve bare names in the parent environment.
+    if !command.program.contains("/") {
+        let .Some(program) = locate(run.path, command.program) else {
+            log.ended_ns = .Some(std.sys.Clock.wall().ns)
+            log.launch_error = .Some("missing executable ${command.program}")
+            save(path, log)?
+            fail Problem { message: "$name missing executable ${command.program}" }
+        }
+        command.program = program
+    }
+    let result = execute(command, options.stdin, options.disconnect) catch {
+        std.sys.IoError { kind, path: file, .. } => {
+            log.ended_ns = .Some(std.sys.Clock.wall().ns)
+            log.launch_error = .Some("$kind $file")
+            save(path, log)?
+            fail Problem { message: "$name launch failed ($kind $file)" }
+        }
+    }
+    log.ended_ns = .Some(std.sys.Clock.wall().ns)
+    if !options.disconnect || result.timed_out { log.stdout = .Some(result.stdout.clone()) }
+    log.stderr = .Some(result.stderr.clone())
+    if result.timed_out {
+        log.timeout_seconds = .Some(options.timeout)
+        log.timed_out = .Some(true)
+        save(path, log)?
+        fail Problem { message: "$name timed out after ${options.timeout}s" }
+    }
+    log.exit = match result.status {
+        .Code { code } => .Some(code.to_i64()),
+        .Signal { number } => .Some(-number.to_i64()),
+        .Unknown => .None,
+    }
+    save(path, log)?
+    if options.disconnect {
+        require(log.exit == .Some(1) || log.exit == .Some(-13), "unexpected exit on closed response pipe")?
+    }
+    if options.code is .Some(expected) {
+        require(log.exit == .Some(expected.to_i64()), "$name expected exit $expected, got ${result.status}")?
+    }
+    result
+}
+
+fn cmd(mut run: Run, argv: Vec<str>) -> str
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { Problem, std.sys.IoError } {
+    invoke(mut run, argv, .{})?.stdout
+}
+
+fn reset(mut run: Run, label: str, package: str)
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { Problem, std.sys.IoError } {
+    run.cwd = "${run.scratch}/$label"
+    if package != "checks" || !std.sys.Fs.exists(run.cwd)? { std.sys.Fs.create_dir(run.cwd)? }
+    // Compiler caches cannot live under the checkout. Rebuilds use distinct homes.
+    for key in ["HOME", "TMPDIR"] {
+        let folder = "${run.cwd}-$key"
+        std.sys.Fs.make_dir_all(folder)?
+        run.env.insert(key.clone(), folder)
+    }
+    if package.is_empty() || std.sys.Fs.exists("${run.cwd}/$package")? { return }
+    copy_tree("${run.out}/inputs/$package", "${run.cwd}/$package")?
+    let members: Vec<str> = [package.clone()]
+    if package == "checks" {
+        members.push("pkg/verify")
+        // Copy tracked files only. Never run the upstream suite.
+        let source = run.source.clone()
+        let tracked = cmd(mut run, ["git", "-C", source.clone(), "ls-files", "pkg/verify"])?
+        for name in tracked.lines() {
+            let target = "${run.cwd}/$name"
+            std.sys.Fs.make_dir_all(std.path.parent(target) ?? run.cwd.clone())?
+            let _ = std.sys.Fs.copy_file("$source/$name", target)?
+        }
+    }
+    let workspace = "Workspace { members: ${std.json.encode(members)}, toolchain: \"${run.plan.compiler}\" }\n"
+    std.sys.write_text("${run.cwd}/workspace.blood", workspace)?
+    std.sys.write_text("${run.out}/$label.workspace.blood", workspace)?
+}
+
+fn build(mut run: Run, entry: str, output: str, flags: Vec<str>) -> str
+    needs { std.sys.ProcSys, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { Problem, std.sys.IoError } {
+    let path = "${run.out}/$output"
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? run.out.clone())?
+    let argv: Vec<str> = ["blood", "build", entry.clone()]
+    for flag in flags { argv.push(flag.clone()) }
+    argv.push("-o")
+    argv.push(path.clone())
+    let _ = cmd(mut run, argv)?
+    path
+}

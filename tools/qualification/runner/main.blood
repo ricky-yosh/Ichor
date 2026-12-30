@@ -1,0 +1,141 @@
+namespace probes
+
+@derive(std.Json)
+struct Record {
+    probe: str, scope: str, expected: Vec<str>, manifest: str, environment: str = "environment.json",
+    r#requires: Vec<str>, started_ns: i64, ended_ns: i64, outcome: str, reason: str,
+    metrics: Map<str, std.json.Value>, log_range: Vec<u64>,
+}
+
+@derive(std.Json)
+priv struct Summary {
+    schema: str = "ichor.blood-probes/v1", command: Vec<str>, started_ns: i64, ended_ns: i64,
+    manifest: str, outcomes: Map<str, str>, retention_verified: bool = false,
+    scope: str, target_qualification: str = "incomplete", excluded: Vec<str>,
+    artifacts: Map<str, str>, environment: Option<str>,
+}
+
+priv fn probe(mut run: Run, gate: str)
+    needs { Usage, std.sys.ProcSys, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { Problem, std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.sys.Stdio.write_out("Running $gate\n")?
+    match gate {
+        "setup" => setup(mut run)?,
+        "B-01" => toolchain(mut run)?,
+        "B-02" => layout(mut run)?,
+        "B-03" => foreign(mut run)?,
+        "B-04" => schedule(mut run)?,
+        "B-05" => schemas(mut run)?,
+        "B-06" => modules(mut run)?,
+        "B-07" => transport(mut run)?,
+        "B-08" => numeric(mut run)?,
+        _ => fail Problem { message: "unknown probe $gate" },
+    }
+}
+
+fn attempt(mut run: Run, gate: str, outcomes: Map<str, str>) -> Record
+    needs { Usage, std.sys.ProcSys, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let dependencies: Vec<str> = if gate == "setup" { [] } else if gate == "B-01" { ["setup"] } else { ["B-01"] }
+    let manifest = digest("${run.out}/inputs/manifest.json")?
+    let start = std.sys.Clock.wall().ns
+    run.gate = gate.clone()
+    run.metrics = []
+    let first = run.index + 1
+    let reason = ""
+    let outcome = "pass"
+    if !dependencies.is_empty() && outcomes.lookup(dependencies[0]) != .Some("pass") {
+        outcome = "skipped"
+        reason = "unmet prerequisite ${dependencies[0]}"
+    } else {
+        probe(mut run, gate) catch {
+            Problem { message } => reason = message,
+            std.sys.IoError { kind, path } => reason = "$kind $path",
+            std.Malformed { .. } => reason = "invalid UTF-8",
+            std.json.Bad { .. } => reason = "invalid JSON report at command ${run.index}",
+        }
+        if !reason.is_empty() { outcome = "fail"; std.sys.Stdio.eprintln(reason) }
+    }
+    let logs: Vec<u64> = if first <= run.index { [first, run.index] } else { [] }
+    Record { probe: gate.clone(), scope: run.plan.scope.clone(),
+        expected: run.plan.expected.lookup(gate) ?? [], manifest, r#requires: dependencies, started_ns: start,
+        ended_ns: std.sys.Clock.wall().ns, outcome, reason, metrics: run.metrics.clone(), log_range: logs }
+}
+
+priv fn collect_inputs(out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let root = "tools/qualification"
+    let inputs = "$out/inputs"
+    std.sys.Fs.create_dir(inputs)?
+    for name in ["boot", "abi", "host", "checks", "runner"] {
+        copy_tree("$root/$name", "$inputs/$name")?
+    }
+    let _ = std.sys.Fs.copy_file("$root/manifest.json", "$inputs/manifest.json")?
+}
+
+priv fn run_all(out: str, source: str, plan: Plan) -> Map<str, str>
+    needs { Usage, std.sys.ProcSys, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError, Problem } {
+    let scratch = std.test.TempDir.new_in(out, "blood-probes")?
+    let path = std.test.TempDir.keep(move scratch)
+    errdefer { std.sys.Fs.remove_tree(path) ?? () }
+    let run = new_run(out, source, path, plan)?
+    let outcomes: Map<str, str> = []
+    for gate in ["setup", "B-01", "B-02", "B-03", "B-04", "B-05", "B-06", "B-07", "B-08"] {
+        let record = attempt(mut run, gate, outcomes)?
+        save("$out/$gate.json", record)?
+        outcomes.insert(gate.clone(), record.outcome)
+    }
+    std.sys.Fs.remove_tree(path)?
+    outcomes
+}
+
+priv fn qualify(args: Vec<str>) -> u8
+    needs { Usage, std.sys.ProcSys, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio }
+    fails { Problem, std.sys.IoError, std.Malformed, std.json.Bad } {
+    require(args.len() == 4 && ((args[0] == "--out" && args[2] == "--blood-src")
+        || (args[0] == "--blood-src" && args[2] == "--out")) && !args[1].is_empty() && !args[3].is_empty(),
+        "expected --out NEW_DIRECTORY --blood-src BLOOD_CHECKOUT")?
+    let out = args[if args[0] == "--out" { 1 } else { 3 }]
+    let source = std.sys.Fs.resolve(args[if args[0] == "--blood-src" { 1 } else { 3 }])?
+    require(!std.sys.Fs.exists(out)?, "evidence directory already exists")?
+    std.sys.Fs.make_dir_all(std.path.parent(out) ?? ".")?
+    let desired = std.sys.Fs.resolve(out)?
+    let root = std.sys.Fs.resolve("tools/qualification")?
+    for name in ["boot", "abi", "host", "checks", "runner"] {
+        require(!std.path.is_under_in(std.path.host_flavor(), desired, "$root/$name"),
+            "choose an evidence directory outside the probe inputs")?
+    }
+    std.sys.Fs.create_dir_mode(out, 0o700)?
+    let folder = std.sys.Fs.resolve(out)?
+    collect_inputs(folder)?
+    let manifest = "$folder/inputs/manifest.json"
+    let plan = std.json.decode<Plan>(std.sys.Fs.read_text(manifest)?)?
+    let started = std.sys.Clock.wall().ns
+    let hash = digest(manifest)?
+    let outcomes = run_all(folder, source, plan)?
+    let ended = std.sys.Clock.wall().ns
+    let artifacts = files(folder)?
+    let command: Vec<str> = []
+    if std.os.argv0_bytes() is .Some(name) { command.push(name.to_str()?) }
+    for arg in args { command.push(arg.clone()) }
+    let summary = Summary { command, started_ns: started, ended_ns: ended, manifest: hash,
+        outcomes: outcomes.clone(), scope: plan.scope, excluded: plan.excluded,
+        environment: artifacts.lookup("environment.json"), artifacts }
+    save("$folder/summary.json", summary)?
+    std.sys.Stdio.write_out("${std.json.encode(outcomes)}\n")?
+    for key in outcomes.keys_view() {
+        if outcomes.lookup(key) != .Some("pass") { return 1 }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, Usage } {
+        qualify(std.os.args()) catch {
+            Problem { message } => { std.sys.Stdio.eprintln(message); 1 },
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$kind $path"); 1 },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("invalid UTF-8"); 1 },
+            std.json.Bad { .. } => { std.sys.Stdio.eprintln("invalid qualification manifest"); 1 },
+        }
+    }
+}

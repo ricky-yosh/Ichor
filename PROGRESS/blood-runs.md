@@ -17,7 +17,8 @@ command-line tools. Run as a regular user so file permissions apply.
 export PATH="$HOME/.blood/bin:$PATH"
 blood pkg fetch
 BLOOD_NO_VERDICT_CACHE=1 blood test integration/qualification_tests.blood --engine native
-python3 tools/qualification/run.py --out "$work/evidence" --blood-src "$work/blood"
+sh tools/ci/build-tools.sh "$work/tools" probes
+"$work/tools/probes" --out "$work/evidence" --blood-src "$work/blood"
 ```
 
 Use a fresh output directory for each run. The runner snapshots its
@@ -49,7 +50,7 @@ of the matching test-only verification package.
 
 - In B-01 the planted grid failure at seed 0 shrank from 535 to 1 in
   14 probes. The VM reproduced both witnesses. Native taped replay
-  refused the original as required by the [runner check](../tools/qualification/run.py).
+  refused the original as required by the [runner check](../tools/qualification/runner/).
 - LLDB originally failed to launch under the host's personality restriction.
   Keeping ASLR enabled let the original and rebuilt binaries stop on line 6
   and exit successfully. Neither dev run exposed `rows` in `frame variable`.
