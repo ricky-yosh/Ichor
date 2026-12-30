@@ -1,0 +1,79 @@
+namespace ichorchecks
+
+// The editor grant owns the isolated run. Only the owner grant can publish.
+priv fn queued_ridge_image(h: App, run: std.json.Value, product: std.json.Value) -> str
+    needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let camera = json(r#"{"view":{"width":65,"height":49,"x":0,"y":-7,"z":-7,"pitch":0.7853981633974483},
+        "pick":{"x":32,"y":24}}"#)
+    let image = h.checked("run.render", merge(at_snapshot(run), camera), "a")?
+    let publication = field(image, "origin.publication")
+    assert text(image, "pick.source_id") == "root"
+    assert text(publication, "content_generation") == text(run, "content_generation")
+    assert column(field(publication, "assets"), "product_hash").contains(text(product, "product_hash"))
+    sha(base64(image, "ppm_base64"))
+}
+
+test "CONTENT-017 CONTENT-009 CONTENT-020 EXE-BARRIER-001 queued input retains the run terrain across publication and step retry" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.media("command-generation")?
+        defer std.sys.IoChild.abort(move server)
+        let (head, g4) = terrain_seam(h)?
+        let old = text(g4, "content_generation")
+        let flat = terrain_product(h, g4, "ridge")?
+        let session = h.call("session.info", json("{}"))?
+        let scope = merge(scope_params(), pick(session, ["session_incarnation"]))
+        let start = put(scope, "target", str_value("run"))
+        let launch = merge(revision(start, 10), pick(g4, ["content_generation"]))
+        let run = h.call("run.start", keyed(launch, "flat"), "a")?
+        let target = snapshot_target(run)
+        let input = json(r#"{"tick":1,"action":"use"}"#)
+        let enqueue = action(run, "queue", input)
+        let queued = h.call("run.queue", enqueue, "a")?
+        assert text(queued, "content_generation") == old && equivalent(field(queued, "pending"), array([input]))
+        let before = h.call("run.snapshot", target, "a")?
+        assert number(before, "tick") == 0 && number(before, "input_cursor") == 0
+        let pixels = queued_ridge_image(h, before, flat)?
+        let step = action(queued, "step", json(r#"{"expected_actions":["use"]}"#))
+
+        let edit = put(terrain_scope(10, 3, old), "commands", array([terrain_stroke()]))
+        let plan = h.checked("author.source.plan", edit, "b")?
+        let save = keyed(put(edit, "digest", field(plan, "digest")), "raise")
+        assert number(h.checked("author.source.apply", save, "b")?, "revision") == 11
+        let pending = number(terrain_stage(h, 11, head)?, "content_revision")
+        assert pending > head && text(h.call("content.pin", project_params())?, "content_generation") == old
+        assert equivalent(terrain_product(h, g4, "ridge")?, flat)
+        let ticket = h.call("content.prepare", revision(project_params(), pending))?
+        let publish = keyed(publish_params(ticket), "replace")
+        let g5 = h.by_socket("content.publish", publish)?
+        let generation = text(g5, "content_generation")
+        assert generation != old && number(g5, "revision") == pending
+        let receipt = h.call("content.receipt", keyed(project_params(), "replace"))?
+        assert text(receipt, "operation") == "content.publish" && number(receipt, "revision") == pending
+        assert text(receipt, "content_generation") == generation && equivalent(field(receipt, "result"), g5)
+        assert equivalent(h.call("content.pin", project_params(), "a")?, g5)
+        let raised = terrain_product(h, g5, "ridge")?
+        assert text(raised, "product_hash") != text(flat, "product_hash")
+
+        // A new catalog pin cannot rebind a pending input at the tick boundary.
+        assert equivalent(h.by_socket("run.queue", enqueue, "a")?, queued)
+        let mixed = put(keyed(step, "mixed"), "content_generation", field(g5, "content_generation"))
+        let _ = h.call("run.step", mixed, "a", "conflict.content_generation")?
+        assert equivalent(h.call("run.snapshot", target, "a")?, before)
+        let done = h.call("run.step", step, "a")?
+        assert equivalent(h.by_socket("run.step", step, "a")?, done)
+        let after = h.call("run.snapshot", target, "a")?
+        assert text(after, "content_generation") == old && number(after, "tick") == 1
+        assert number(after, "input_cursor") == 1 && field(after, "pending").len() == 0
+        assert equivalent(field(after, "deliveries"), field(queued, "pending"))
+        assert queued_ridge_image(h, after, flat)? == pixels
+
+        let current = merge(revision(start, 11), pick(g5, ["content_generation"]))
+        let fresh = h.call("run.start", keyed(current, "raised"), "a")?
+        assert text(fresh, "content_generation") == generation
+        assert queued_ridge_image(h, fresh, raised)? != pixels
+        h.stop(mut server)?
+    }
+}
