@@ -26,6 +26,9 @@ Read the [README](README.md) and run `git status --short --branch`. Preserve loc
 - Reject invalid and stale edits without mutation. Publish state, revision, event and receipt atomically.
   Reconcile uncertain commits before retrying. Preserve personal workspace state. Isolate live worlds,
   runs and trials from authored state. Only explicit acceptance commits a trial edit.
+- For every new or changed editor component, audit the pinned Blood controls first.
+  Prefer `ui.kit`, then `ui` primitives. Keep one editable [Sea Glass system](editor/README.md#ui-foundation)
+  with thin themed wrappers. Preserve native behavior, accessibility and visual fidelity.
 - Keep grants, endpoints, raw diagnostics and private player data out of prompts, shared logs and Git.
   Use `--trust-code` only for trusted projects. Verify an independent release hash and confirm native
   launch separately. Exclude Debug handlers, test dependencies, verification adapters, faults and

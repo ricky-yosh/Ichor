@@ -388,6 +388,24 @@ automatic resubmission. Inspect an unresolved operation before dismissing it.
 
 ## UI foundation
 
+1. Before adding or changing a component, check the pinned Blood release's
+   `ui.kit` controls and tests in `pkg/ui/kit`, then the underlying `ui`
+   primitives. Compare their capabilities with the approved design and
+   [existing shared controls](glass_controls.blood).
+2. Prefer a stock control. Reuse native layout, accessibility, focus,
+   keyboard and pointer behavior. If stock options cannot express the
+   design, keep the difference in a thin wrapper using the shared Sea Glass
+   theme. Keep one app-local system. Do not add a parallel framework.
+   The [brush slider](glass_slider.blood) reuses kit value mapping.
+   Blood 0.0.26’s stock slider fixes its height at 24 pt and reports
+   percentages. Retain scaled targets and exact readings for brush controls.
+3. Reserve custom interactions for engine tools such as viewport picking,
+   gizmo drags, timeline scrubbing and mesh editing. Consolidate duplicate
+   controls as you encounter them. Replace a working control only with
+   evidence that the alternative meets the same requirements.
+4. For each change, compare running editor captures with the referenced
+   stills and motion. Exercise interactions and accessibility in the app.
+
 Use **High contrast** and **Larger text** to change the shared controls
 while editing. Larger text scales type, spacing and control height to
 125%. The settings belong to the editor. They leave display scale,
