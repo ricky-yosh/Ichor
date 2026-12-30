@@ -2,7 +2,7 @@
 
 import argparse
 import base64
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -228,19 +228,20 @@ def workflow(args, client, session, report, transcript):
     return {}
 
 
-def trial(args, client, server, report, transcript):
+@contextmanager
+def service(server, paused_door=False):
     with tempfile.TemporaryDirectory(prefix="ux-", dir="/tmp") as directory:
         root = Path(directory).resolve()
         session = root / "s"
         command = [server, "--session", session, "--project", root / "project.db"]
-        if args.task == "live-stale-v1":
+        if paused_door:
             command.append("--disposable")
         with subprocess.Popen(command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               stdin=subprocess.DEVNULL) as process:
             try:
                 check(select.select([process.stdout], [], [], 20)[0] and process.stdout.readline() == b"ready\n",
                       "service did not start, check local socket access", "incomplete")
-                if args.task == "live-stale-v1":
+                if paused_door:
                     project = rpc(session, "session.snapshot", PROJECT)
                     target = dict(target="world", world_id="play")
                     current = rpc(session, "session.snapshot", target)
@@ -251,13 +252,17 @@ def trial(args, client, server, report, transcript):
                         fixture="paused-door", idempotency_key="open-fixture"))
                     check(opened["world_id"] == WORLD["world_id"] and opened["tick"] == 90,
                           "unexpected paused-door fixture", "incomplete")
-                artifacts = workflow(args, client, session, report, transcript)
+                yield session
                 rpc(session, "server.stop", {})
                 check(process.wait(timeout=10) == 0, "service shutdown failed")
-                return artifacts
             finally:
                 if process.poll() is None:
                     process.kill()
+
+
+def trial(args, client, server, report, transcript):
+    with service(server, paused_door=args.task == "live-stale-v1") as session:
+        return workflow(args, client, session, report, transcript)
 
 
 DISCOVERY_BUDGET = 32

@@ -77,3 +77,36 @@ Task success is independent of qualification. No target has been approved.
 scorer and private files without launching Ichor.
 `blood test integration/ --tag bench --engine native --timeout 600`
 exercises the default workflow against built binaries.
+
+## Check diagnosis offline
+
+Run `python3 -B -m unittest discover -s tools/agent-bench` from the repository
+root. The tests exercise the scorer with example responses. They do not run
+the service, add measured trials or establish qualification.
+
+For [AG-UX-003](../../docs/architecture/tooling/agent-ux.md#structured-errors-and-useful-diagnostics),
+`diagnose` returns five booleans. The operation and stable code must form a
+known pair. Target comes from the returned details. Advice must match a
+permitted CLI recovery action. Context uses the following response fields.
+
+| Operation and failure | Context checked |
+| --- | --- |
+| `edit.apply` stale revision | Expected and current project revisions and the changed name path |
+| `debug.step` stale observation | Ordered revision and observation pins at the paused tick |
+| `world.observe` expired cursor | World ID and snapshot refresh action |
+| `edit.apply` validation | Command 1, its value path and the invalid type constraint |
+| `content.resolve` missing generation | Injected generation ID and content error code |
+| `physics.benchmark` unsupported capability | 3D stack fixture, missing hinge-z on XPBD, profile and inspection action |
+| `physics.benchmark` quality failure | Reference stack fixture, maximum penetration above zero, retained job and observation action |
+
+Only the two stale workflows contribute to the recovered rate. The other
+checks can score a supplied CLI response without adding new benchmark tasks.
+Private live conflict transcripts accept only the numeric tick and sequence
+from the expected observation, alongside the unsigned expected revision.
+
+A measured miss adds `diagnostic` to its existing entry under `observations`.
+It identifies the task, metric, distribution or rate lane, provisional
+revision, lower or upper bound, observed value and next action. Rate entries
+also show the count and required count. A missing reading remains unavailable.
+These local diagnostics do not enter the service diagnosis rates or change
+task status, qualification, or exit codes.

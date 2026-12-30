@@ -5,7 +5,7 @@ from contextlib import contextmanager
 import re
 import stat
 
-from agent_report import digest, encode, FIELDS
+from agent_report import digest, encode, FIELDS, uint
 
 
 def message(method, payload, stdout, doc, expected):
@@ -15,10 +15,19 @@ def message(method, payload, stdout, doc, expected):
         raise ValueError("unrecognized fixture envelope")
     if expected:
         err = doc["error"]
+        details = err["data"]["details"]
+        allowed = {"target", "expected", "current", "changed_paths", "current_revision", "current_observation"}
+        if (method, expected) == ("debug.step", "conflict.stale_observation"):
+            allowed.update(("expected_revision", "expected_observation"))
+            if "expected_revision" in details and not uint(details["expected_revision"]):
+                raise ValueError("invalid expected revision")
+            if "expected_observation" in details:
+                pin = details["expected_observation"]
+                if not isinstance(pin, dict) or set(pin) != {"tick", "sequence"} or not all(map(uint, pin.values())):
+                    raise ValueError("invalid expected observation")
         if (err["message"] != expected or set(err) != {"code", "message", "data"}
-                or set(err["data"]) != {"code", "details"} or set(err["data"]["details"]) -
-                {"target", "expected", "current", "changed_paths", "current_revision",
-                 "current_observation", "expected_observation"}):
+                or set(err["data"]) != {"code", "details"} or err["data"]["code"] != expected
+                or set(details) - allowed):
             raise ValueError("unexpected diagnostics")
     elif "error" in doc or (method != "control.discover" and re.search(rb'"diagnostics?"\s*:', stdout)):
         raise ValueError("unexpected failure")
