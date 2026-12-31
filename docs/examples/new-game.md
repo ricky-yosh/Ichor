@@ -26,6 +26,27 @@ Leave off `--actions` for terminal play. Each input advances one fixed tick.
 | . | Wait | Wait |
 | Q | Quit | Quit |
 
+For a playable pair with collision, a gate, sound and directional light,
+[build Gatehouse](gatehouse.md) from the same two templates.
+
+## Play with changed assets
+
+A plain build uses the current published content. After editing a model,
+painting a sprite or binding a sound, you can update the local content and
+play without exporting a game. Check the scene rights first. Supply the
+actual license and attribution for your scenes.
+
+```sh
+build/ichor build "$game" --with-assets --license "$license" --notice "$notice"
+build/ichor play "$game" --actions .dw --record "Asset check"
+```
+
+This stages the scenes and their dependencies, publishes a local content
+generation, then builds and activates the project code. Read the publication
+and activation receipts separately. If compilation fails after publication,
+fix the code and run a plain build against that generation. For a release
+package, use [the package and install steps](actors.md#install-and-resume).
+
 ## Add an object
 
 Open the editor for the running project with `build/ichor open "$game"`.
@@ -70,3 +91,13 @@ Close with `build/ichor close "$game"`. Keep the entire folder, including
 the hidden scene and build directories. Reopen your own trusted code with
 `build/ichor open "$game" --trust-code`. Compiled games run with your
 account's permissions.
+
+## Choose a starting actor
+
+Set `starts` in the project’s `module.json` before rebuilding. Use the
+object ID from the current scene snapshot, for example
+`"starts":[{"scene_id":"scene-main","object_id":"obj-1-0"}]`.
+Both project and installed play honor the authored target. Pass
+`--player OBJECT_ID` to test another one. A missing declared target
+blocks packaging. The [Gatehouse walkthrough](gatehouse.md) uses named
+actions, a trigger, solid railings, an animated player and an audio cue.

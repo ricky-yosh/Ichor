@@ -588,6 +588,98 @@ test "CINEMA-003 headless uploads replace visited shots and retire stale publica
     }
 }
 
+test "CINEMA-003 Follow holds a labeled same-shot still during refresh and clears it at cuts or loop wrap" {
+    provide { ui.WindowHost } {
+        let e = cinema_timed_fixture(240)
+        let .Some(first) = e.client.pending else { assert false; return }
+        let q = std.json.decode<ichor.cinema.Query>(first.work.params.encode())?
+        assert q.tick == 246 && q.capture == .Some(true)
+        let result = cinema_test_sample(q, "published")?
+        result.frame.shot = "B"
+        result.frame.camera = "boat"
+        source_answer(mut e, ichor.rpc.success(result))
+        let _ = e.cinema_tick()
+        let runner = ui.app.Runner.open_headless<u64, Action>(.Scale1x)
+        defer runner.close()
+        assert runner.next(mut e, shell, draw, update)
+        synchronize_cinema(mut e, mut runner)
+        let original = e.cinema_images.get(5)?
+        assert original.timed && original.shot == "B" && original.camera == "boat" && original.captured_at == 200
+
+        // A cut withdraws the old still immediately, before its freshness limit.
+        let cut = e.clone()
+        let .Some(cut_state) = cut.client.sources.remove(5) else { assert false; return }
+        cut_state.cinema.origin = 426
+        cut_state.cinema.tick = 438
+        cut_state.cinema.timed = .Some(TimedCapture { at: 300, pass: 0, tick: 438, request: original.query.request_id + 1 })
+        cut.client.sources.insert(5, move cut_state)
+        cut.now = 300
+        assert !cut.client.sources.get(5)?.hold_timed_still(original, cut.now)
+
+        // The cursor remains inside B while a later published still is queued.
+        e.now = 700
+        assert e.cinema_tick() && e.client.pending.is_some()
+        synchronize_cinema(mut e, mut runner)
+        let held = e.cinema_images.get(5)?
+        assert held.query == original.query && held.image == original.image && e.client.sources.get(5)?.hold_timed_still(held, e.now)
+        let scene = ui.Scene.open<Action>(8192, 1280.0, 1300.0)
+        scene.prefer(.Instant)
+        cinema_render(mut scene, mut e)
+        assert scene.slab.shown.find(cinema_view(5).child("monitor").child("camera-well").child("cinema-preview")).is_some()
+
+        let seek = e.clone()
+        seek.cinema_action(5, .Seek(240))
+        assert !seek.client.sources.get(5)?.hold_timed_still(held, seek.now)
+
+        // A failed refresh cannot extend the lifetime of a prior still.
+        let failed = e.clone()
+        let .Some(pending) = failed.client.pending else { assert false; return }
+        let failed_query = std.json.decode<ichor.cinema.Query>(pending.work.params.encode())?
+        let bad = cinema_test_sample(failed_query, "changed-product")?
+        bad.frame.shot = "B"
+        bad.frame.camera = "boat"
+        source_answer(mut failed, ichor.rpc.success(bad))
+        synchronize_cinema(mut failed, mut runner)
+        assert !failed.cinema_images.contains(5)
+
+        // A loop to the same shot is a new pass and cannot reuse the old capture.
+        let looped = cinema_timed_fixture(240)
+        let .Some(request) = looped.client.pending else { assert false; return }
+        let loop_query = std.json.decode<ichor.cinema.Query>(request.work.params.encode())?
+        assert loop_query.tick == 246
+        let loop_result = cinema_test_sample(loop_query, "published")?
+        loop_result.frame.shot = "B"
+        loop_result.frame.camera = "boat"
+        source_answer(mut looped, ichor.rpc.success(loop_result))
+        synchronize_cinema(mut looped, mut runner)
+        let entry = looped.cinema_images.get(5)?.clone()
+        let .Some(state) = looped.client.sources.remove(5) else { assert false; return }
+        state.cinema.repeat = true
+        state.cinema.tick = 246
+        state.cinema.clock = .Some(100)
+        state.cinema.timed = .Some(TimedCapture { at: 10200, pass: 1, tick: 246, request: entry.query.request_id + 1 })
+        looped.client.sources.insert(5, move state)
+        looped.now = 10200
+        assert !looped.client.sources.get(5)?.hold_timed_still(entry, looped.now)
+
+        // A same-shot refresh never keeps a sample beyond its one-second lease.
+        let expired = looped.clone()
+        let .Some(state) = expired.client.sources.remove(5) else { assert false; return }
+        state.cinema.origin = 240
+        state.cinema.tick = 306
+        state.cinema.clock = .Some(100)
+        state.cinema.timed = .Some(TimedCapture { at: 1200, pass: 0, tick: 306, request: entry.query.request_id + 2 })
+        expired.client.sources.insert(5, move state)
+        expired.now = 1200
+        let aged = CinemaImage { captured_at: 200, pass: 0, timed: true, shot: "B", camera: "boat", ..entry.clone() }
+        assert !expired.client.sources.get(5)?.hold_timed_still(aged, expired.now)
+
+        // A fresh capture from the prior loop still fails the explicit pass check.
+        let next_pass = CinemaImage { captured_at: 10100, pass: 0, timed: true, shot: "B", camera: "boat", ..entry }
+        assert !looped.client.sources.get(5)?.hold_timed_still(next_pass, looped.now)
+    }
+}
+
 test "CINEMA-003 measured mix follows the sample ruler and disappears on access loss" {
     for revoked in ["cinema.sample", "audio.read"] {
         let e = cinema_measure_fixture()

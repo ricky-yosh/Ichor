@@ -51,6 +51,7 @@ A body keeps its authority when you omit its command.
 | Operation | Actor | Arguments |
 | --- | --- | --- |
 | `kinematic` | New or kinematic | Set `vector` to an absolute position. |
+| `slide` | New or kinematic | Sweep by a relative `vector` and slide along blocking solids. |
 | `root` | New or kinematic | Use the published animation's root delta. Omit both vectors. |
 | `simulate` | New or kinematic | Set `vector` to the starting velocity for dynamic motion. |
 | `impulse` | Dynamic | Apply `vector` as an impulse. |
@@ -73,6 +74,13 @@ current ticks at factor one. Nothing interpolates across a reset.
 Controlled actors must be solid, have no transformed parent and use a
 ball or box collider. An empty shape uses a box. Other solids provide
 static colliders. Keep solid children out of moving hierarchies.
+
+See [Gatehouse](gatehouse.blood) for a character that dashes diagonally,
+stops at a closed gate and keeps moving along it. A motion writer needs
+the adapter's cast capability at build time. A slide checks the staged
+box and ball colliders before the step, with up to three sweeps. It does
+not predict other bodies' motion or sweep a terrain height field. To take
+over a dynamic actor, release it first and slide on a later tick.
 
 For a fast dynamic body, set `sweep: "static"` on `simulate`. The
 [thin-wall fixture](../../tests/physics/fast_body.blood) shows the exact

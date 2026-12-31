@@ -5,6 +5,7 @@ namespace ichoreditor
 struct CinemaImage {
     window: u64, surface: u64, image: ui.ImageId,
     query: ichor.cinema.Query, hash: str,
+    captured_at: u64 = 0, pass: u64 = 0,
     version: u64 = 0, product: str = "", shot: str = "", camera: str = "",
     previous: Vec<CinemaStill> = [], timed: bool = false,
 }
@@ -83,6 +84,28 @@ priv fn SourcePanel.monitor_frame(state: SourcePanel, now: u64) -> Option<ichor.
     .Some(move result)
 }
 
+// Keep a labeled sample on screen only while the playback clock remains in
+// the same published shot and pass. This bridges an asynchronous refresh;
+// it never presents the old frame as the current tick or crosses a cut.
+fn SourcePanel.hold_timed_still(state: SourcePanel, entry: CinemaImage, now: u64) -> bool {
+    let c = state.cinema
+    let .Some(timed) = c.timed else { return false }
+    if !entry.timed || !state.can_follow_clock() || !c.same_shot(now) || timed.pass != entry.pass ||
+        now < entry.captured_at || now - entry.captured_at >= 1000 { return false }
+    let .Some(s) = c.sequence else { return false }
+    let .Some(i) = s.shot_at(c.tick) else { return false }
+    entry.shot == s.shots[i].id && entry.camera == s.shots[i].camera
+}
+
+priv fn cinema_camera_placeholder(mut v: ui.View<Action>, e: Editor, panel: u64, c: CinemaPanel, a: Appearance,
+    height: f32, width: f32) {
+    v.label_styled("Published camera · Tick ${c.tick}", a.caption_style(mut v, .Muted))
+    if height >= 2.0 * a.target() && width >= 320.0 * a.scale() {
+        let hint = cinema_frame_hint(e.client, panel, c)
+        a.label(mut v, hint)
+    }
+}
+
 // A seek clears the old sample immediately. Reserve the same space while
 // the next capture is in flight so the ruler cannot jump under a drag.
 fn cinema_image(mut v: ui.View<Action>, e: Editor, panel: u64, c: CinemaPanel, space: CinemaSpace) {
@@ -91,26 +114,26 @@ fn cinema_image(mut v: ui.View<Action>, e: Editor, panel: u64, c: CinemaPanel, s
     let height = width * 9.0 / 16.0
     v.col("camera-well", ui.Box { w: .Fixed(space.width.to_f32()), h: .Fixed(height),
         style: a.style(mut v, .Canvas), align: .Center, justify: .Center }) { mut v =>
-        if e.cinema_images.get_view(panel) is .Some(entry) && e.client.sources.get_view(panel) is .Some(state) &&
-            state.monitor_frame(e.now) is .Some(result) && result.query == entry.query &&
-            result.product_hash == entry.product && result.image is .Some(image) && image.image_hash == entry.hash &&
-            e.client.projection is .Some(p) && entry.current(state, p.snapshot) &&
-            e.layout.locate(panel) is .Some(pos) && e.layout.roots[pos.root].id == entry.window &&
-            !entry.image.is_none() && entry.timed == c.timed.is_some() &&
-            (!entry.timed || (height >= 2.0 * a.target() && space.width.to_f32() >= 200.0 * a.scale())) {
-            if entry.timed {
-                let h = height - a.target()
-                v.image("cinema-preview", ui.Size { w: h * 16.0 / 9.0, h }, entry.image)
-                v.label_styled("Still · Captured tick ${result.query.tick}", a.caption_style(mut v, .Body))
+        if e.cinema_images.get_view(panel) is .Some(entry) && e.client.sources.get_view(panel) is .Some(state) {
+            let live = state.monitor_frame(e.now) is .Some(result) && result.query == entry.query &&
+                result.product_hash == entry.product && result.image is .Some(image) && image.image_hash == entry.hash
+            let held = state.hold_timed_still(entry, e.now)
+            if e.client.projection is .Some(p) && entry.current(state, p.snapshot) &&
+                e.layout.locate(panel) is .Some(pos) && e.layout.roots[pos.root].id == entry.window &&
+                !entry.image.is_none() && entry.timed == c.timed.is_some() &&
+                (live || held) && (!entry.timed || (height >= 2.0 * a.target() && space.width.to_f32() >= 200.0 * a.scale())) {
+                if entry.timed {
+                    let h = height - a.target()
+                    v.image("cinema-preview", ui.Size { w: h * 16.0 / 9.0, h }, entry.image)
+                    v.label_styled("Still · Captured tick ${entry.query.tick}", a.caption_style(mut v, .Body))
+                } else {
+                    v.image("cinema-preview", ui.Size { w: width, h: height }, entry.image)
+                }
             } else {
-                v.image("cinema-preview", ui.Size { w: width, h: height }, entry.image)
+                cinema_camera_placeholder(mut v, e, panel, c, a, height, space.width.to_f32())
             }
         } else {
-            v.label_styled("Published camera · Tick ${c.tick}", a.caption_style(mut v, .Muted))
-            if height >= 2.0 * a.target() && space.width.to_f32() >= 320.0 * a.scale() {
-                let hint = cinema_frame_hint(e.client, panel, c)
-                a.label(mut v, hint)
-            }
+            cinema_camera_placeholder(mut v, e, panel, c, a, height, space.width.to_f32())
         }
     }
 }
@@ -146,7 +169,8 @@ fn synchronize_cinema(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) nee
         // A timed texture is private to one request. Keep only the exact
         // strip if that request retires before its successor uploads.
         if e.cinema_images.get_view(id) is .Some(entry) && entry.timed && !entry.image.is_none() &&
-            !(frame is .Some(active) && active.query == entry.query && state.cinema.timed.is_some()) {
+            !(frame is .Some(active) && active.query == entry.query && state.cinema.timed.is_some()) &&
+            !state.hold_timed_still(entry, e.now) {
             if e.cinema_images.remove(id) is .Some(old) {
                 release(mut runner, old.window, old.surface, old.image)
                 if !old.previous.is_empty() {
@@ -169,8 +193,11 @@ fn synchronize_cinema(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) nee
         let image = ui.ImageId.none()
         let _ = runner.with_window(window) { mut host => image = host.upload_image(pixels, capture.width, capture.height) }
         if image.is_none() { continue }
+        let captured_at = if state.cinema.timed is .Some(still) { still.at } else { e.now }
+        let pass = if state.cinema.timed is .Some(still) { still.pass } else { 0 }
         let next = CinemaImage { window, surface: runner.window_handle(window), image,
-            timed: state.cinema.timed.is_some(), query: result.query.clone(), hash: capture.image_hash.clone(), version: state.version,
+            timed: state.cinema.timed.is_some(), query: result.query.clone(), hash: capture.image_hash.clone(),
+            captured_at, pass, version: state.version,
             product: result.product_hash.clone(), shot: result.frame.shot.clone(), camera: result.frame.camera.clone() }
         // Timed stills never enter or displace the three exact shot
         // thumbnails. Retire each transient texture on replacement.

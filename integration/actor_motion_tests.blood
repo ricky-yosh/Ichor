@@ -1,0 +1,101 @@
+namespace ichorchecks
+
+priv fn actor_motion_module(project: str, systems: std.json.Value) -> std.json.Value
+    needs { std.sys.Fs, std.test.Asserts, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    overwrite("$project/src/game.blood", std.sys.Fs.read("docs/examples/actor-motion.blood")?)?
+    let path = "$project/module.json"
+    let module = json(std.sys.Fs.read_text(path)?)
+    let updated = put(module, "game", put(field(module, "game"), "systems", systems))
+    overwrite(path, updated.encode())?
+    updated
+}
+
+priv fn frame_actor_color(frame: std.json.Value, color: [u8]) needs { std.test.Asserts } {
+    let rgba = base64(frame, "image_base64")
+    let ids = items(field(frame, "ids"))
+    assert rgba.len() == ids.len() * 4
+    let found = false
+    for i in 0..ids.len() {
+        if ids[i] != value(1u64) { continue }
+        let at = 4 * i
+        if rgba[at] == color[0] && rgba[at + 1] == color[1] && rgba[at + 2] == color[2] { found = true }
+    }
+    assert found
+}
+
+test "actor motion selects published idle and walk clips in CLI play and deterministic replay" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let project = h.select_project("Actor-motion")
+        defer close_project(project)
+        let session = json(h.launch("new", ["--template", "2d", "--headless", "--json"])?)
+
+        // Three visibly distinct atlas cells make a changed walk phase
+        // observable in the ordinary captured game frames.
+        let art = bytes_of("P3 3 1 255 255 0 0 0 255 0 0 0 255")
+        let animation = bytes_of(r#"{
+          "format":"ichor.animation/1","atlas":{"columns":3,"rows":1},
+          "graph":{"id":"hero","version":1,"is_3d":false,
+            "rig":[{"name":"body","parent":0}],
+            "clips":[
+              {"id":"idle","version":1,"looping":true,"keys":[
+                {"tick":0,"local":[{}],"sprite":0},{"tick":12,"local":[{}],"sprite":0}]},
+              {"id":"walk","version":1,"looping":true,"keys":[
+                {"tick":0,"local":[{}],"sprite":1},{"tick":1,"local":[{}],"sprite":2},
+                {"tick":2,"local":[{}],"sprite":1},{"tick":12,"local":[{}],"sprite":1}]}
+            ],"nodes":[{"Sample":{"clip":0}},{"Sample":{"clip":1}},{"Blend":{"low":0,"high":1}}]}
+        }"#)
+        let texture = dir.join("hero.ppm")?
+        let clips = dir.join("hero.animation.json")?
+        std.sys.Fs.write(texture, art)?
+        std.sys.Fs.write(clips, animation)?
+        let a: Vec<str> = ["--json", "--file", texture, "--kind", "texture", "--id", "hero-atlas",
+            "--license", "CC0", "--notice", "Actor fixture", "--distribute"]
+        let b: Vec<str> = ["--json", "--file", clips, "--kind", "animation", "--id", "hero",
+            "--license", "CC0", "--notice", "Actor fixture", "--distribute", "--publish"]
+        let _ = h.launch("import", a)?
+        let published = json(h.launch("import", b)?)
+        let scope = merge(pick(session, ["scene_id"]), pick(published, ["content_generation"]))
+        let edited = h.local("edit.apply", merge(scope, json(r#"{
+          "expected_revision":0,"idempotency_key":"attach-hero","commands":[
+            {"op":"asset.reference","object":{"object_id":"root"},"type":"texture","asset_id":"hero-atlas"},
+            {"op":"entity.create","parent":{"object_id":"root"},"temp_id":"hero-controller","name":"Hero animation"},
+            {"op":"asset.reference","object":{"temp_id":"hero-controller"},"type":"animation","asset_id":"hero"},
+            {"op":"component.add","object":{"temp_id":"hero-controller"},"type":"Reference","value":{"target":{"object_id":"root"}}}
+          ]}"#)))?
+        assert number(edited, "revision") == 1
+
+        let systems = json(r#"[{"id":"actor-motion","reads":["actors","motion"],"writes":["actors","motion","events","hud"]}]"#)
+        let _ = actor_motion_module(project, systems)?
+        let pkg = h.release("CC0", "Actor motion example")?
+        let capture = dir.join("actor-motion.json")?
+        let run = h.launch("play", ["--actions", ".dd.", "--record", "Locomotion", "--capture", capture.clone()])?
+        assert run.contains("Recording ")
+        let frames = json(std.sys.Fs.read_text(capture)?)
+        assert frames.len() == 4
+        assert text(frames, "0.image_hash") != text(frames, "1.image_hash")
+        assert text(frames, "1.image_hash") != text(frames, "2.image_hash")
+        assert text(frames, "2.image_hash") != text(frames, "3.image_hash")
+        frame_actor_color(items(frames)[0], [255, 0, 0])
+        frame_actor_color(items(frames)[1], [0, 0, 255])
+        frame_actor_color(items(frames)[2], [0, 255, 0])
+        frame_actor_color(items(frames)[3], [255, 0, 0])
+        for frame in items(frames) { assert items(field(frame, "ids")).contains(value(1u64)) }
+
+        let verified = json(h.launch("replay", ["--id", recorded_id(run, true), "--json"])? )
+        assert number(verified, "verified_ticks") == 4
+        let _ = h.launch("close")?
+
+        h.install(pkg)?
+        let walked = h.resume_game(pkg.id, "[1,1]")?
+        assert real(by_id(field(walked, "actors"), "root"), "position.0") > 0.15
+        assert number(by_id(field(walked, "actors"), "root"), "value") == 2
+        assert text(walked, "events.0.name") == "anim.play.walk"
+        let stopped = h.resume_game(pkg.id, "[0]")?
+        assert number(by_id(field(stopped, "actors"), "root"), "value") == 0
+        assert text(stopped, "events.0.name") == "anim.play.idle"
+    }
+}

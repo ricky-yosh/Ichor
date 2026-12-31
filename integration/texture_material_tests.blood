@@ -1,0 +1,116 @@
+namespace ichorchecks
+
+// Render the same authored scene at a pinned generation, keeping the camera
+// and selected hull point fixed across publication changes.
+priv fn texture_material_frame(h: App, pin: std.json.Value, rev: u64, ids: std.json.Value, key: str, visible: bool = true)
+    -> std.json.Value needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let session = h.call("session.info", json("{}"))?
+    let scope = merge(scope_params(), pick(session, ["session_incarnation"]))
+    let start = merge(revision(scope, rev), pick(pin, ["content_generation"]))
+    let run = h.checked("run.start", keyed(put(start, "target", str_value("run")), "material-$key"))?
+    let view = json(r#"{"width":80,"height":40,"x":40,"y":20,"z":-20}"#)
+    let request = put(at_snapshot(run), "view", view)
+    let image = h.checked("run.render", put(request, "pick", json(r#"{"x":15,"y":15}"#)))?
+    assert text(image, "origin.publication.content_generation") == text(pin, "content_generation")
+    if visible { assert text(image, "pick.source_id") == text(ids, "boat") }
+    else { assert field(image, "pick").is_null() }
+    let _ = h.call("run.close", action(run, "close-$key"))?
+    image
+}
+
+priv fn texture_material_rgb(image: std.json.Value) -> u32 needs { std.test.Asserts } {
+    let ppm = base64(image, "ppm_base64")
+    let header = "P6\n80 40\n255\n"
+    assert std.bytes.starts_with(ppm, header) && ppm.len() == header.len() + 80 * 40 * 3
+    let at = header.len() + (15 * 80 + 15) * 3
+    std.bytes.load_u32_be(ppm, at) >> 8
+}
+
+priv fn texture_material_product(h: App, pin: std.json.Value)
+    -> std.json.Value needs { std.sys.Env, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let query = merge(project_params(), pick(pin, ["content_generation"]))
+    h.checked("content.resolve", merge(query, json(r#"{"asset_id":"finish","kind":"material"}"#)))?
+}
+
+@tag("graphics")
+test "TEXTURE-001 TEXTURE-002 TEXTURE-003 CLI paint and typed material edits publish, render and reopen" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let server = h.media("texture-material")?
+        defer std.sys.IoChild.abort(move server)
+        let ids = paint_scene(h)?
+        let original_stage = hull_stage(h, 5, 0)?
+        let original_pin = publish_content(h, original_stage)?
+
+        // First publish paint alone. The known unlit sample is the baseline for
+        // the tint-only publication that follows.
+        let paint_request = put(hull_stroke(ids, false), "content_generation", field(original_pin, "content_generation"))
+        let paint_plan = h.checked(SOURCE_PLAN, paint_request, "a")?
+        assert equivalent(paint_plan, h.by_socket(SOURCE_PLAN, paint_request, "a")?)
+        let paint_save = keyed(put(paint_request, "digest", field(paint_plan, "digest")), "paint-only")
+        let paint_receipt = h.checked(SOURCE_APPLY, paint_save, "a")?
+        assert number(paint_receipt, "revision") == 6
+        let painted = mesh_read(h, "finish")?
+        assert field(painted, "data.layers.0.strokes").len() == 1
+        let painted_stage = hull_stage(h, 6, original_stage)?
+        let painted_pin = publish_content(h, painted_stage)?
+        let painted_frame = texture_material_frame(h, painted_pin, 6, ids, "painted")?
+        assert texture_material_rgb(painted_frame) == 0xbcbcbc
+
+        // Material-only edit: unlit, so this exact pixel change isolates tint
+        // from both paint and lighting. Published fields check the material
+        // flags independently of the render hash.
+        let material_request = put(mesh_scope(6, 6, "finish", false), "content_generation", field(painted_pin, "content_generation"))
+        let material_request = put(material_request, "commands",
+            json(r#"[{"op":"texture.material","tint":2151686399,"lit":false,"casts":false,"visible":true}]"#))
+        let material_plan = h.checked(SOURCE_PLAN, material_request, "a")?
+        assert equivalent(material_plan, h.by_socket(SOURCE_PLAN, material_request, "a")?)
+        let material_save = keyed(put(material_request, "digest", field(material_plan, "digest")), "tint-only")
+        let material_receipt = h.checked(SOURCE_APPLY, material_save, "a")?
+        assert number(material_receipt, "revision") == 7
+        let edited = mesh_read(h, "finish")?
+        assert field(edited, "data.layers.0.strokes").len() == 1
+        assert number(edited, "data.base.tint") == 2151686399
+        assert !flag(edited, "data.base.lit") && !flag(edited, "data.base.casts") && flag(edited, "data.base.visible")
+        let history = merge(pick(material_receipt, ["transaction_id"]), pick(painted_pin, ["content_generation"]))
+
+        let undo = keyed(merge(mesh_scope(7, 7, "finish", false), history), "material-undo")
+        assert number(h.checked("author.source.undo", undo, "a")?, "revision") == 8
+        let reversed = mesh_read(h, "finish")?
+        assert field(reversed, "data.layers.0.strokes").len() == 1
+        assert number(reversed, "data.base.tint") != 2151686399
+        let redo = keyed(merge(mesh_scope(8, 8, "finish", false), history), "material-redo")
+        assert number(h.checked("author.source.redo", redo, "a")?, "revision") == 9
+        assert equivalent(field(mesh_read(h, "finish")?, "data"), field(edited, "data"))
+
+        h.kill(mut server)?
+        let reopened = h.media("texture-material-reopen")?
+        defer std.sys.IoChild.abort(move reopened)
+        assert equivalent(field(mesh_read(h, "finish")?, "data"), field(edited, "data"))
+        let visible_stage = hull_stage(h, 9, painted_stage)?
+        let visible_pin = publish_content(h, visible_stage)?
+        let after = texture_material_frame(h, visible_pin, 9, ids, "tinted")?
+        assert texture_material_rgb(after) == 0x5e2f18
+        assert texture_material_rgb(after) != texture_material_rgb(painted_frame)
+        let material = std.text.from_utf8(raw_array(texture_material_product(h, visible_pin)?, "data"))?
+        assert material.contains("\"name\":\"rgba\",\"value\":2151686399")
+        assert material.contains("\"name\":\"lit\",\"value\":false")
+        assert material.contains("\"name\":\"casts\",\"value\":false")
+        assert material.contains("\"name\":\"visible\",\"value\":true")
+
+        let hidden_request = put(put(mesh_scope(9, 9, "finish", false), "content_generation", field(visible_pin, "content_generation")),
+            "commands", json(r#"[{"op":"texture.material","visible":false}]"#))
+        let hidden_plan = h.checked(SOURCE_PLAN, hidden_request, "a")?
+        let hidden_save = keyed(put(hidden_request, "digest", field(hidden_plan, "digest")), "hide-material")
+        assert number(h.checked(SOURCE_APPLY, hidden_save, "a")?, "revision") == 10
+        let hidden_stage = hull_stage(h, 10, visible_stage)?
+        let hidden_pin = publish_content(h, hidden_stage)?
+        let hidden = texture_material_frame(h, hidden_pin, 10, ids, "hidden", false)?
+        assert text(hidden, "sha256") != text(after, "sha256")
+        let hidden_material = std.text.from_utf8(raw_array(texture_material_product(h, hidden_pin)?, "data"))?
+        assert hidden_material.contains("\"name\":\"visible\",\"value\":false")
+        h.stop(mut reopened)?
+    }
+}

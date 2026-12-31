@@ -1,0 +1,72 @@
+namespace ichorchecks
+
+// Compose two door assemblies from one authored scene. Discover links using
+// query keys, then address exactly one occurrence with its live object ID.
+test "ECS-ID-002 CLI and socket discover and override a single nested placement" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let service = h.start("nested", [], false)?
+        defer std.sys.IoChild.abort(move service)
+        let anchors = json(r#"[
+            {"op":"entity.create","temp_id":"port","parent":{"object_id":"root"},"name":"Port"},
+            {"op":"component.add","object":{"temp_id":"port"},"type":"Transform","value":{"position":[-2,0,0]}},
+            {"op":"entity.duplicate","temp_id":"starboard","object":{"temp_id":"port"},"parent":{"object_id":"root"},"name":"Starboard"},
+            {"op":"component.set","object":{"temp_id":"starboard"},"type":"Transform","field":"position","value":[2,0,0]}
+        ]"#)
+        let saved = h.call("edit.apply", keyed(put(revision(scene_target(), 0), "commands", anchors), "anchors"))?
+        let left = text(saved, "allocated.port")
+        let right = text(saved, "allocated.starboard")
+        let create = json(r#"{"scene_id":"cabin","expected_revision":1,"idempotency_key":"cabin","commands":[
+            {"op":"scene.create","name":"Cabin"},
+            {"op":"entity.create","temp_id":"door","parent":{"object_id":"root"},"name":"Door"},
+            {"op":"component.add","object":{"temp_id":"door"},"type":"Transform","value":{"position":[0,1,0]}},
+            {"op":"component.add","object":{"object_id":"root"},"type":"Reference","value":{"target":{"temp_id":"door"}}}
+        ]}"#)
+        let made = h.by_socket("edit.apply", merge(scene_target(), create))?
+        let door = text(made, "allocated.door")
+        let cabin = put(scope_params(), "scene_id", str_value("cabin"))
+        let source = both_reads(h, "session.snapshot", cabin, "owner")?
+        let project = h.call("session.snapshot", scope_params())?
+        let play = h.call("session.snapshot", play_world())?
+        let place = json(r#"{"scene_id":"cabin"}"#)
+        let mounts = array([put(place, "placement_id", str_value(right)), put(place, "placement_id", str_value(left))])
+        let open = put(open_args(play, project), "placements", mounts)
+        let _ = both_reads(h, "world.open", open, "viewer", "capability.denied")?
+        let opened = h.call("world.open", open)?
+        assert equivalent(opened, h.by_socket("world.open", open)?)
+        let query = put(play_world(), "query", json(r#"{"links":["reference"]}"#))
+        let rows = field(both_reads(h, "world.query", query, "owner")?, "entities")
+        assert rows.len() == 2 && text(rows, "0.object.key.placement") < text(rows, "1.object.key.placement")
+        let live_ids: Vec<str> = []
+        for id in [left.clone(), right.clone()] {
+            let parent = by_id(rows, id, "object.key.placement")
+            let link = by_id(field(parent, "object.links"), "reference", "kind")
+            assert text(link, "target.instance") == "cabin" && text(link, "target.placement") == id
+            assert text(link, "target.source") == door
+            for object in items(field(opened, "objects")) {
+                if text(object, "source_id") != door || !equivalent(field(object, "key"), field(link, "target")) { continue }
+                let get = put(play_world(), "object_id", field(object, "object_id"))
+                assert equivalent(both_reads(h, "state.get", get, "owner")?, object)
+                live_ids.push(text(object, "object_id"))
+            }
+        }
+        assert live_ids.len() == 2 && live_ids[0] != live_ids[1]
+        let set = json(r#"{"op":"set","path":"transform.position","value":[0,4,0]}"#)
+        let change = put(set, "object_id", str_value(live_ids[0]))
+        let override = put(action(opened, "lift"), "command", change)
+        let moved = h.by_socket("edit.apply", override)?
+        let objects = field(moved, "objects")
+        assert real(by_id(objects, live_ids[0], "object_id"), "position.1") == 4.0
+        assert real(by_id(objects, live_ids[1], "object_id"), "position.1") == 1.0
+        let reopen = put(open_args(moved, project), "placements", mounts)
+        let again = h.call("world.open", reopen)?
+        let late = put(action(again, "stale"), "command", change)
+        let _ = both_reads(h, "edit.apply", late, "owner", "identity.stale_handle")?
+        assert equivalent(field(again, "objects"), field(h.call("session.snapshot", play_world())?, "objects"))
+        assert equivalent(source, h.call("session.snapshot", cabin)?)
+        assert equivalent(project, h.call("session.snapshot", scope_params())?)
+        h.stop(mut service)?
+    }
+}

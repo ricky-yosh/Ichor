@@ -1,5 +1,61 @@
 namespace ichoreditor
 
+@derive(Copy)
+struct TextureMaterial {
+    tint: u32, lit: bool, casts: bool, visible: bool,
+}
+
+fn SourcePanel.material_draft_ready(state: SourcePanel) -> bool {
+    state.commands.is_empty() ||
+        state.commands.len() == 1 && text_at(state.commands[0], "op") == "texture.material"
+}
+
+fn SourcePanel.material(state: SourcePanel) -> Option<TextureMaterial> {
+    let .Some(info) = state.source else { return .None }
+    let .Some(data) = info.data else { return .None }
+    // Inspect the small material record without revalidating every brush
+    // sample on each UI frame. Preview and save still validate the source.
+    let base = data.get_view("base")?
+    let .Ok(finish) = try std.json.decode<ichor.texture.Base>(base.encode()) else { return .None }
+    let values = TextureMaterial {
+        tint: finish.tint, lit: finish.lit,
+        casts: finish.casts ?? true, visible: finish.visible ?? true,
+    }
+    if state.commands.is_empty() { return .Some(values) }
+    if state.commands.len() != 1 || text_at(state.commands[0], "op") != "texture.material" { return .Some(values) }
+    let command = state.commands[0]
+    if command.get_view("tint") is .Some(raw) {
+        let tint = raw.as_u64()?
+        if tint > 0xffffffff { return .None }
+        values.tint = tint.to_u32()
+    }
+    if command.get_view("lit") is .Some(raw) { values.lit = raw.as_bool()? }
+    if command.get_view("casts") is .Some(raw) { values.casts = raw.as_bool()? }
+    if command.get_view("visible") is .Some(raw) { values.visible = raw.as_bool()? }
+    .Some(values)
+}
+
+fn PaintTool.material_command(tool: PaintTool, state: SourcePanel, action: PaintAction) -> Option<std.json.Value> {
+    if !state.material_draft_ready() { return .None }
+    let values = state.material()?
+    if action is .MaterialTint(text) {
+        values.tint = texture_material_color(text)?
+    } else if action is .MaterialToggle(field) {
+        if tool.incomplete_tint.is_some() { return .None }
+        if field == "lit" { values.lit = !values.lit }
+        else if field == "casts" { values.casts = !values.casts }
+        else if field == "visible" { values.visible = !values.visible }
+        else { return .None }
+    } else { return .None }
+    let op = std.json.object()
+    op.push("op", string("texture.material"))
+    op.push("tint", std.json.Value.from_u64(values.tint.to_u64()))
+    op.push("lit", .Bool(values.lit))
+    op.push("casts", .Bool(values.casts))
+    op.push("visible", .Bool(values.visible))
+    .Some(op.finish())
+}
+
 priv fn PaintTool.edit(tool: PaintTool, p: ichor.texture.Painting, action: PaintAction) -> Option<std.json.Value> {
     let command = std.json.object()
     let layer = tool.layer
@@ -191,7 +247,15 @@ fn Editor.paint_action(mut e: Editor, panel: u64, action: PaintAction) {
     let display: Option<PaintDisplay> = .None
     let ready = state.paint_scope()
     if state.kind == "texture" && !state.stale(p.snapshot) && state.source is .Some(info) && info.data is .Some(data) {
-        if action is .Channel(_) || action is .Display(_) || action is .Source(_) { state.paint.settings_change(action) }
+        if action is .MaterialOpen(open) { state.paint.material_open = open }
+        else if action is .MaterialTint(_) || action is .MaterialToggle(_) {
+            if can_edit && ready && info.issue.is_empty() && state.material_draft_ready() && !e.client.source_busy(panel) {
+                if action is .MaterialTint(text) {
+                    state.paint.incomplete_tint = if texture_material_color(text).is_none() { .Some(text.clone()) } else { .None }
+                }
+                command = state.paint.material_command(state, action)
+            }
+        } else if action is .Channel(_) || action is .Display(_) || action is .Source(_) { state.paint.settings_change(action) }
         else if state.commands.is_empty() {
             if action is .Drag { serial, event } {
                 if can_edit && info.issue.is_empty() && ready {
@@ -227,7 +291,7 @@ fn Editor.paint_action(mut e: Editor, panel: u64, action: PaintAction) {
                 }
             }
         }
-        if command is .Some(cmd) && state.paint.model.is_some() {
+        if command is .Some(cmd) && text_at(cmd, "op") != "texture.material" && state.paint.model.is_some() {
             match try state.paint.validate(info, cmd, move released) {
                 .Ok(pair) => display = move pair,
                 .Err(problem) => { state.paint.issue = problem.code.clone(); command = .None },
@@ -238,8 +302,10 @@ fn Editor.paint_action(mut e: Editor, panel: u64, action: PaintAction) {
     // has staged a local draft. Wait for the explicit scope before planning.
     e.client.sources.insert(panel, move state)
     if command is .Some(op) {
-        let label = text_at(op, "op")
-        e.client.source_stage(panel, [op.clone()], "Review $label before saving the source.")
+        let operation = text_at(op, "op")
+        let summary = if operation == "texture.material" { "Update material settings, then preview before saving." }
+            else { "Review $operation before saving the source." }
+        e.client.source_stage(panel, [op.clone()], summary)
         // Pin the released images only after the source panel actually
         // accepts this exact operation. Any subsequent bump drops them.
         if !(e.client.sources.get_view(panel) is .Some(current) && current.commands.len() == 1 &&

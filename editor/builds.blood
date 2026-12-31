@@ -5,6 +5,7 @@ namespace ichoreditor
 @derive(std.Json, Eq)
 struct ModuleRoots {
     roots: Vec<str>,
+    @std.Json(omit_empty: true) starts: Vec<ichor.gamecode.PlayerStart> = [],
     game: Option<ichor.gamecode.GameSpec> = .None,
     @std.Json(omit_empty: true) collision: Option<ichor.content.CollisionImporter> = .None,
 }
@@ -59,6 +60,10 @@ struct Studio {
     pacer: ichor.input.Pacer = ichor.input.Pacer.disabled(),
     clock_panel: u64 = 0,
     clock_status: str = "",
+    build_options_open: bool = false,
+    player_filter: str = "",
+    // Local intent to read, never permission to start a game.
+    play_entry_after: Option<(u64, str)> = .None,
 }
 
 fn Studio.active(s: Studio, scene: Snapshot) -> Option<ModuleBuild> {
@@ -163,6 +168,63 @@ fn Editor.build_project(mut e: Editor, panel: u64, method: str, profile: str) {
         _ => return,
     }
     e.client.prepare(panel, method, body.finish(), message, .None, collision)
+}
+
+// The header Play affordance enters the authored project flow when trusted
+// source is available. Opening the existing pane preserves its selection and
+// any active project run; a fresh status read is safe only when it cannot
+// replace another operation or consent sheet.
+fn Session.project_play_access(c: Session) -> bool {
+    c.allowed("code.status") && c.allowed("run.start_authored")
+}
+
+fn Editor.play_project_entry(mut e: Editor, window: u64) {
+    if !e.client.project_play_access() { return }
+    if e.client.review.is_some() || e.client.unresolved.is_some() || e.closing || e.reload { return }
+    if e.client.pending.is_some() && !e.client.current_subscription() { return }
+    e.change(.Open { window, kind: "Build and play" })
+    let .Some(panel) = e.layout.canonical("Build and play") else { return }
+    if e.client.current_subscription() && e.client.pending is .Some(req) {
+        e.studio.play_entry_after = .Some((panel, req.work.delivery.clone()))
+        return
+    }
+    e.build_project(panel, "code.status", "")
+}
+
+// A click during the regular scene poll is still a click. Open immediately,
+// then read once after that exact reply, under the same session and grants.
+fn Editor.resume_play_entry(mut e: Editor, held: Option<(u64, str)>, answer: Answer) {
+    let .Some((panel, delivery)) = held else { return }
+    if !answer.reply.code.is_empty() || delivery != answer.delivery ||
+        delivery != e.client.delivery_stamp("session.subscribe", answer.id) ||
+        !e.client.project_play_access() || e.client.phase != .Live || e.closing || e.reload ||
+        e.client.pending.is_some() || e.client.review.is_some() || e.client.unresolved.is_some() ||
+        e.layout.canonical("Build and play") != .Some(panel) || !e.showing("Build and play") { return }
+    e.build_project(panel, "code.status", "")
+}
+
+fn Editor.waiting_for_project(e: Editor) -> bool {
+    e.client.pending.is_some() && (e.studio.play_entry_after.is_some() ||
+        (!e.client.current_subscription() && !e.client.refreshing_jobs()))
+}
+
+fn Editor.player_picker_ready(e: Editor) -> bool {
+    !e.waiting_for_project() && e.client.review.is_none() && e.client.unresolved.is_none() &&
+        e.client.allowed("code.status") && e.client.allowed("run.start_authored")
+}
+
+fn Editor.toggle_build_options(mut e: Editor, panel: u64) {
+    if e.layout.canonical("Build and play") != .Some(panel) || e.studio.run.is_some() ||
+        e.client.review.is_some() || e.waiting_for_project() || e.client.unresolved.is_some() { return }
+    e.studio.build_options_open = !e.studio.build_options_open
+}
+
+fn Editor.review_project_run(mut e: Editor, panel: u64, method: str) {
+    if method != "run.start_authored" { e.run_action(panel, method); return }
+    if e.waiting_for_project() || e.client.review.is_some() || e.client.unresolved.is_some() { return }
+    if e.client.projection is .Some(p) && build_scene_ready(e, p.snapshot) {
+        e.run_action(panel, method)
+    }
 }
 
 fn Studio.built(mut s: Studio, item: Review, data: std.json.Value, scene: Snapshot) -> bool {
@@ -338,16 +400,155 @@ fn Editor.studio_reply(mut e: Editor, item: Review, result: ichor.rpc.Reply) {
 
 // Keep the request keys stable when the pane changes width. A background
 // watch is independent of the review and must not hide the controls.
-fn build_wait(mut v: ui.View<Action>, e: Editor, id: u64) -> bool {
-    if e.client.pending is .Some(request) && request.reason is .Submit(item) && item.owner == id {
-        paragraph(mut v, "Pending · ${item.method}", e.appearance)
+fn build_wait(mut v: ui.View<Action>, e: Editor, id: u64, allow_poll: bool = false) -> bool {
+    if (!allow_poll || e.waiting_for_project()) && e.client.pending is .Some(request) {
+        let message = match request.work.method {
+            "session.subscribe" => "Checking the scene…",
+            "code.status" => "Checking the project…",
+            "source.inspect" => "Checking project files…",
+            "code.build" => "Building the project…",
+            "code.restart" => "Activating the build…",
+            "run.start_authored" => "Starting the private run…",
+            "run.play" => "Finishing the current turn…",
+            _ => "Finish the current project request before continuing.",
+        }
+        if request.reason is .Submit(item) && item.owner != id {
+            paragraph(mut v, "Finish the current project request before continuing.", e.appearance)
+            return true
+        }
+        paragraph(mut v, message, e.appearance)
         return true
     }
     if e.client.unresolved.is_some() {
-        paragraph(mut v, "Check the previous request before making changes.", e.appearance)
+        paragraph(mut v, "Check the previous project request before continuing.", e.appearance)
+        return true
+    }
+    if e.client.review.is_some() {
+        paragraph(mut v, "Finish or cancel the open review before continuing.", e.appearance)
         return true
     }
     false
+}
+
+fn build_status_visible(status: str) -> bool {
+    if status.is_empty() || status == "project.missing" { return false }
+    match status {
+        "code.status complete" | "source.inspect complete" | "source.reconcile complete" |
+        "project.create complete" | "code.build complete" | "code.restart complete" |
+        "run.start_authored complete" | "run.play complete" | "run.render complete" |
+        "run.close complete" | "run.rewind complete" | "run.checkpoint complete" | "run.snapshot complete" |
+        "Active build verified against the launch catalog." => false,
+        _ => true,
+    }
+}
+
+fn build_players(mut v: ui.View<Action>, e: Editor, id: u64, scene: Snapshot, can_review: bool) {
+    e.appearance.heading(mut v, "Choose a player")
+    let preferred = ""
+    if e.launch_build(scene) is .Some(build) {
+        for start in build.descriptor.starts {
+            if start.scene_id == scene.scene_id { preferred = start.object_id.clone(); break }
+        }
+        if build.descriptor.game is .Some(spec) {
+            let dimension = if spec.dimension == 2 { "2D" } else if spec.dimension == 3 { "3D" } else { "${spec.dimension}D" }
+            e.appearance.label(mut v, "${dimension} · ${spec.fixed_hz} Hz")
+        } else { e.appearance.label(mut v, "Choose a scene object with a Transform") }
+    }
+    let selection = e.selection(id, scene)
+    let playable = 0u64
+    let has_start = false
+    for item in scene.objects {
+        if item.position.len() != 3 { continue }
+        if preferred == item.object_id { has_start = true }
+        playable += 1
+    }
+    if playable == 0 {
+        paragraph(mut v, "Add a Transform to a scene object to play it.", e.appearance)
+        return
+    }
+    let crowded = playable > 8
+    // Keep the same touch target while the owner refreshes. The label or
+    // selection marker must never resize a row underneath a pointer.
+    let a = e.appearance
+    let width = pane_content_size(e, id, v.width(), v.height()).w.min(384.0 * a.scale()).max(1.0)
+    if !preferred.is_empty() && !has_start {
+        paragraph(mut v, "The starting player is missing. Choose an object to test.", a)
+    }
+    if !can_review && !e.waiting_for_project() && e.client.review.is_none() && e.client.unresolved.is_none() &&
+        !e.client.allowed("run.start_authored") {
+        paragraph(mut v, "Player selection is unavailable without permission to start a private run.", e.appearance)
+    }
+    if crowded {
+        let style = a.search_style(mut v, "player-filter")
+        let frame = ui.FieldSpec { style, w: .Fixed(width), h: .Fixed(a.target()) }
+        let label = "Search players by name or object ID"
+        if can_review {
+            v.field("player-filter", label, e.studio.player_filter, frame) { move value =>
+                .PlayerFilter { panel: id, value: move value }
+            }
+        } else {
+            let locked = e.studio.player_filter.clone()
+            let search = ui.TextField { value: locked.clone(), read_only: true }
+            v.text_field("player-filter", label, search, frame) { move _change =>
+                .PlayerFilter { panel: id, value: locked.clone() }
+            }
+        }
+        e.appearance.search_mark(mut v, e.appearance.target())
+        if !e.studio.player_filter.is_empty() {
+            e.appearance.button(mut v, "clear-player-filter", "Clear search", if can_review { .Normal } else { .Disabled },
+                .PlayerFilter { panel: id, value: "" })
+        }
+    }
+    let query = std.text.lower(e.studio.player_filter.trim())
+    let recommended = crowded && has_start && query.is_empty()
+    let shown = 0u64
+    let matches = 0u64
+    let selected_visible = false
+    // An exact object ID must stay reachable even when many earlier IDs
+    // contain the same text. Otherwise preserve scene order.
+    for exact in [true, false] {
+        for item in scene.objects {
+            if item.position.len() != 3 { continue }
+            let name = if item.name.is_empty() { item.object_id.clone() } else { item.name.clone() }
+            let id_text = std.text.lower(item.object_id)
+            let name_text = std.text.lower(name)
+            if exact != (crowded && !query.is_empty() && item.object_id == e.studio.player_filter.trim()) { continue }
+            if recommended && item.object_id != preferred { continue }
+            if crowded && !query.is_empty() && !name_text.contains(query) && !id_text.contains(query) { continue }
+            matches += 1
+            if crowded && shown >= 8 { continue }
+            shown += 1
+            let picked = selection is .Some(choice) && choice.object_id == item.object_id
+            if picked { selected_visible = true }
+            let label = if item.object_id == preferred { "$name · ${item.object_id} (Default)" }
+                else if item.object_id == "root" && preferred.is_empty() { "$name · root (CLI default)" }
+                else if name == item.object_id { name.clone() } else { "$name · ${item.object_id}" }
+            e.appearance.button_box(mut v, "choose-${item.object_id}", label,
+                if !can_review { .Disabled } else if picked { .Selected } else { .Normal }, .Fixed(width),
+                .Select { panel: id, id: item.object_id.clone(), generation: item.generation })
+        }
+    }
+    if crowded && query.is_empty() && !recommended {
+        let shown_count = if matches > 8 { 8u64 } else { matches }
+        paragraph(mut v, "Showing $shown_count of $matches eligible players. Search to find any object.", e.appearance)
+    } else if crowded && matches == 0 {
+        paragraph(mut v, "No eligible player matches “${e.studio.player_filter.trim()}”. Search by name or object ID.", e.appearance)
+    } else if crowded && matches > 8 {
+        paragraph(mut v, "Showing the first 8 matches. Refine the search to narrow the list.", e.appearance)
+    }
+    if selection is .Some(selected) && selected.position.len() == 3 {
+        if crowded && !selected_visible {
+            let selected_name = if selected.name.is_empty() { selected.object_id.clone() } else { selected.name.clone() }
+            paragraph(mut v, "Selected player · $selected_name · ${selected.object_id}", e.appearance)
+        }
+        if !e.client.drafts.is_empty() {
+            paragraph(mut v, "Play uses the saved scene. Unfinished edits stay in the editor.", e.appearance)
+        }
+        if can_review {
+            e.appearance.button(mut v, "play", "Review private run", .Primary,
+                .Run { panel: id, method: "run.start_authored" })
+        }
+    }
 }
 
 fn build_note(mut v: ui.View<Action>, a: Appearance, key: str, text: str, role: ChromeRole = .Muted) {
@@ -364,7 +565,8 @@ fn build_panel(mut v: ui.View<Action>, e: Editor, panel: Panel, scene: Snapshot)
     let id = panel.id
     if !e.client.allowed("code.status") { e.appearance.label(mut v, "Trusted project source unavailable."); return }
     let studio = e.studio
-    if !studio.status.is_empty() && studio.status != "project.missing" { paragraph(mut v, studio.status, e.appearance) }
+    let show_status = !e.waiting_for_project() && build_status_visible(studio.status)
+    if show_status && (studio.run.is_some() || !build_scene_ready(e, scene)) { paragraph(mut v, studio.status, e.appearance) }
     if studio.run is .Some(run) {
         play_project(mut v, e, panel, scene, run)
         history_panel(mut v, e, id)
@@ -374,28 +576,23 @@ fn build_panel(mut v: ui.View<Action>, e: Editor, panel: Panel, scene: Snapshot)
         paragraph(mut v, "Refresh the scene before building or starting a run.", e.appearance)
         return
     }
-    let waiting = build_wait(mut v, e, id)
-    if !waiting { build_controls(mut v, e, id, scene, false) }
-    if !waiting && e.launch_build(scene) is .Some(build) {
-        if build.descriptor.game is .Some(spec) {
-            e.appearance.heading(mut v, "Choose the player · ${spec.dimension}D")
-            e.appearance.label(mut v, "${spec.systems.len()} systems · ${spec.fixed_hz} Hz")
-        } else { e.appearance.heading(mut v, "Drive a scene object") }
-        let selection = e.selection(id, scene)
-        if selection is .Some(selected) && selected.position.len() == 3 {
-            paragraph(mut v, "Player · ${selected.name}", e.appearance)
-            e.appearance.button(mut v, "play", "Review private run", .Primary, .Run { panel: id, method: "run.start_authored" })
-        }
-        for item in scene.objects {
-            if item.position.len() != 3 { continue }
-            let picked = selection is .Some(choice) && choice.object_id == item.object_id
-            e.appearance.nav(mut v, "choose-${item.object_id}", "${item.name} · ${item.object_id}",
-                if picked { .Selected } else { .Normal }, .Hug,
-                .Select { panel: id, id: item.object_id.clone(), generation: item.generation })
-        }
+    let ready_to_play = e.launch_build(scene).is_some()
+    if ready_to_play {
+        build_players(mut v, e, id, scene, e.player_picker_ready())
+    }
+    if show_status { paragraph(mut v, studio.status, e.appearance) }
+    let waiting = build_wait(mut v, e, id, ready_to_play && !studio.build_options_open)
+    if !waiting && (!ready_to_play || studio.build_options_open) {
+        build_controls(mut v, e, id, scene, false)
+    }
+    if !waiting && ready_to_play {
+        e.appearance.button(mut v, "build-options",
+            if studio.build_options_open { "Hide build and source options" } else { "Build and source options" },
+            if studio.build_options_open { .Selected } else { .Normal }, .BuildOptions(id))
     }
     history_panel(mut v, e, id)
-    if e.client.allowed("export.prepare") && e.layout.locate(id) is .Some(pos) {
+    if e.client.allowed("export.prepare") && e.layout.locate(id) is .Some(pos) &&
+        (!ready_to_play || studio.build_options_open) {
         e.appearance.heading(mut v, "Distribution")
         build_note(mut v, e.appearance, "release-hint", "Stage scenes and activate a release build before packaging.")
         e.appearance.button(mut v, "package", "Package project", .Normal, .Change(.Open { window: e.layout.roots[pos.root].id, kind: "Package project" }))
@@ -437,6 +634,10 @@ fn build_controls(mut v: ui.View<Action>, e: Editor, id: u64, scene: Snapshot, r
     }
     if state.project_id != scene.project_id { paragraph(mut v, "Read status for this project again.", a); return }
     a.label(mut v, "Source r${state.project_revision} · Scene r${scene.revision}")
+    if state.active is .Some(active) && active.descriptor.game is .Some(spec) {
+        let dimension = if spec.dimension == 2 { "2D" } else if spec.dimension == 3 { "3D" } else { "${spec.dimension}D" }
+        a.label(mut v, "${dimension} · ${spec.fixed_hz} Hz")
+    }
     build_note(mut v, a, "source-hash", state.source_digest)
     if e.client.allowed("source.inspect") {
         e.appearance.button(mut v, "inspect", "Compare project files on disk", .Normal, .Build { panel: id, method: "source.inspect", profile: "" })

@@ -6,9 +6,221 @@ was exercised, what failed and what remains. For editor work include the
 [UI comparison](evidence.md#ui-acceptance). Use [implementation.md](implementation.md)
 for code and test declarations even when no run is recorded.
 
-[Linux integration](#linux-integration-after-the-native-ci-change) · [Harborlight](#harborlight-in-the-editor) · [Inspector](#compact-inspector-and-native-return) · [Return, score and retry](#native-return-score-and-retry) ·
+[Game creation](#playable-projects-and-authoring) · [Creator tools](#creator-tools-and-live-scenes) · [Linux integration](#linux-integration-after-the-native-ci-change) · [Harborlight](#harborlight-in-the-editor) · [Inspector](#compact-inspector-and-native-return) · [Return, score and retry](#native-return-score-and-retry) ·
 [Blood 0.0.26 on Linux](#blood-0026-on-linux) · [Sea Glass](#sea-glass-reconciliation) · [Editor audit](#editor-audit) · [Blood 0.0.23](#blood-0023-migration) · [Continuous builds](#continuous-builds) · [Beta handoff](#coverage-at-the-beta-handoff) ·
 [Scene edit pilot](#scene-edit-pilot) · [Open qualification](#open-qualification)
+
+## Playable projects and authoring
+
+31 December 2026 · Linux x86-64 · Blood 0.0.26 (`f6f1c44da629`), Clang/LLD 19.
+Private run names below are relative to `work-20261231/runs`. Reproduce with
+`blood test <linked file> --dev --engine native --timeout 600 --json` after
+check and lint. Build [dev tools](../tools/ci/README.md#reproduce-locally)
+and set `ICHOR_BIN_DIR` to their absolute directory for process tests.
+These are scoped Linux checks. No physical GPU, audio device, Mac, screen
+reader, performance or release qualification is inferred.
+
+### Create and play
+
+- **E2E-CODE-005 · PHYS-TRANSFORM-001 · PHYS-EVENT-001**.
+  [Gatehouse](../docs/examples/gatehouse.md) on `516b749b` (integration tree
+  shared with `5f6f974d`, dev CLI `94abf3673ece`, service `7fc24495abe9`).
+  Run the builder on a new directory. Both 2D and 3D created, packaged,
+  crossed in seven ticks and replayed. All 14 exported PNGs matched their
+  captured pixels. Missing tick and overwrite failed with status 5.
+  The courier animated, a diagonal sweep slid along the shut gate, the
+  first interaction opened it and the player crossed. See `ci/yard1` and
+  [collision cases](../engine/gamecode/slide_tests.blood) at `b351e7b6`
+  (10 focused checks including dynamics, `waves/slide3`).
+- **SOUND-006 · E2E-RUN-005**. In the same fixture a premature E produced
+  no file. Named actions with two uses yielded one cue per game and matching
+  WAV hashes (`69e848b044bc` prefix). This verifies exported PCM, not speakers.
+- **E2E-CODE-005**. [Child start](../integration/playable_start_tests.blood)
+  at `d925d60c`, same dev binaries, `waves/turn5` (2/2 including Gatehouse).
+  Default child reached x=13 at tick 2 in project and installed play.
+  An explicit root overrode the start. Invalid key, action and installed
+  batch reported the expected problems. Next valid play reached tick 3,
+  x=14. Packaging a missing declared player failed with `export.root`.
+- **E2E-CODE-002 · E2E-ASSET-001**. At `96d9be11` the trusted
+  [asset build](../integration/build_assets_tests.blood) published edits
+  before activation. Bad code preserved the active build and reported
+  the already published content. `glass/fire1` passed both process cases.
+
+### Author and inspect
+
+| Assertion and slice | Observed result and repeatable check |
+| --- | --- |
+| MESH-001 · MESH-002 · `c72f8852` | The [turned profile](../integration/mesh_profile_tests.blood) produced 62 vertices, 72 faces and 120 triangles. Editable cap, seam UVs, undo, redo and MSH2 publication exercised in `waves/profileflow7` (6 process checks). |
+| RENDER-CAPTURE-001 · MESH-002 · `2771db53` | The [visible pixel](../integration/mesh_runtime_tests.blood) returned object, source, winning face, UV and depth after rail edits and reopen. `ci/pickcli1` passed 4 process cases. |
+| RENDER-SNAP-002 · RENDER-SHADER-002 · `ec608519`, `be7bbc04` | Restoring the [sun](../integration/workflow_sun_tests.blood) restored the played frame (`ci/sunreal1`). At 64 × 48 [post gain](../integration/grade_tests.blood) 128, 512, 256, 128 matched expected RGB, alpha and masks across repeat captures (`waves/gradeflow2`). CPU path only. |
+| RENDER-GRAPH-002 · `1a87eb81` | Neutral shadow composition previously gave 34 instead of 33 (`cut/shadow1`). Single rounding restored the expected channel in `cut/shadow2` (16/16). |
+| TEXTURE-003 · `7d228070`, `2e7343e2` | [Published hull](../integration/texture_material_tests.blood) changed from #BCBCBC to #5E2F18 with tint alone. Hidden material was unpickable. Undo, redo and reopen passed in `cut/matflow3`. |
+| SPRITE-001 · SPRITE-002 · SVC-ANIM-001 · `479fd35c`, `668530ef` | [Room](../integration/room_sprite_tests.blood) checked independent sprite animation, changed texel, publication, victory, replay and reopen. Combined run `glass/together2` passed 7 checks. |
+| TERRAIN-003 · MESH-002 · TEXTURE-003 · CINEMA-003 · `f6191239` | [Landing at dawn](../integration/landing_journey_tests.blood) crossed four tiles, distinguished shared and forked rails, sampled five painted texels and checked the 191/192 cut and return at 600 (`cut/landing3`, 4 checks). This is a process witness. |
+
+### Editor observations
+
+Actual X11 windows at 1×, 96 DPI, Mesa software Vulkan. The file groups
+below live outside Git in `work-20261231`. Use the linked fixtures to
+recreate them. Keep [design scope](matrix.md#design-references) distinct
+from behavior.
+
+- **MESH-WORKSPACE-001 · MESH-003**. `game-view/screens/haven31/pier7`,
+  editor `1cddd335afeb` (combined preview `3c6bc77c`), 1672 × 941.
+  Select Enamel Beacon, open Inspector → Edit model, set extrusion to
+  0.16 m, Maximize, return to Scene and reopen the model. The distance,
+  16 faces and 256 → 288 triangle preview survived. Discard left r4 and
+  scene hash prefix `1ac692ae4f90` unchanged. This exercises 18 and part
+  of S05. A simultaneous second unfinished Scene draft remains separate.
+- **MESH-003 · TEXTURE-003**. `screens/haven31/hullv2`, same editor.
+  A tapered post preview moved from stacked to side-by-side on Maximize.
+  In Paint the 20 brush view led to Material. Missing # produced a format
+  hint. Correcting to #80A0C0FF darkened the preview. Project and source
+  stayed at r3. The compact split required scrolling. The launcher stopped
+  the editor after a dirty draft at shutdown, so this is no recovery pass.
+  Integrated in `9bb21a8e` and `3a572a54`. `ci/havenchecks1` passed 49
+  focused checks before the later Play changes.
+
+- **E2E-RUN-001 · GUI-UX-006 · GUI-FOUND-001**. Same Gatehouse 3D
+  service and input. The initial Play view dropped letters in two of five
+  player searches. In `game-view/screens/deck31/pier8` (editor
+  `959826733f48`, preview `b8a81558`) the sequence beacon, courier, ladder,
+  gate, beacon succeeded five times. A clipped review led to a taller card.
+  At `004ef86d`, editor `a56931ac743a` in `game-view/screens/landingplay31/pier9`,
+  click Play, choose Courier and confirm once. J stopped at the gate,
+  E opened it, E then D four times finished at tick 7. With Controls open,
+  1672 × 941 kept a side column, 960 × 720 stacked with scrolling. Compared
+  with 49 the editor still frames the game, preserving its aspect ratio.
+  First Exit during a read did not submit. The second click exited with r4
+  and the original scene hash. `waves/deckeight` passed 86 native tests
+  (picker, consent, transport, theme, authoring and related memory views)
+  but did not establish one-click exit.
+  With `d962dc5d`, retry after the matching read only while the same
+  private run, owner and authority still apply. At `54b26d6d` (same tree
+  as `f2f4b664`), `game-view/screens/bay31/pier10`, editor `901b79209c08`
+  at 1672 × 941, choose Courier, start, stop and confirm Exit once. Repeat.
+  Both `first-run.mp4` and `second.mp4` returned to Scene at r4 with
+  unchanged hash. Editor and service closed normally. This covers two
+  successful round trips. The in-flight read and stale cases are covered
+  separately in the focused tests (`waves/deckten`, 24 passed).
+
+### Combined checks
+
+At the same code tree, `waves/bayone` passed 163 focused native checks.
+The standard Linux `sh tools/ci/check.sh` run initially stopped at 24
+lint findings. After `4cacdd32`, `ci/normal3` passed check, lint, 23
+headless cases, 37 tooling cases and 3 process smoke cases. The package
+lock stayed unchanged. These selections overlap. They do not qualify
+the complete suite, native Mac presentation or release hardware.
+
+### Release tools and editor rerun
+
+Linux x86-64 on 31 December 2026 with the same compiler and native libraries.
+Use [full CI](../tools/ci/README.md#reproduce-locally) with
+`BLOOD_NO_VERDICT_CACHE=1`. Keep the two targets separate.
+
+- **CONTENT-019 · PHYS-CAP-001**. At `e2c76446`, `waves/trialfull1`
+  stopped at 761/764. Publishing material fields changed the importer
+  bytes. Authoring player controls changed the generated SDK. The old
+  fingerprint also rejected a valid swept save. Recomputing the two pins
+  and checking both SDK generations in [the bridge tests](../engine/gamecode/bridge_tests.blood)
+  restored the [2D and 3D replay](../engine/gamecode/dynamics_tests.blood).
+  A controls-bearing descriptor still refuses every earlier scene SDK.
+- **SES-ATOMIC-019 · E2E-CODE-004**. At `b1b9116f`, `waves/trialfull2`
+  passed the full Linux wrapper. All 765 headless, 37 tooling, 187 process,
+  one LLDB and two agent checks passed. The [two-client pilot](../verification/README.md)
+  passed seven native cases and replayed both original and minimized
+  witnesses. Release files and the lock remained unchanged. The separate
+  `waves/debugfinal` run of `ICHOR_REQUIRE_SOURCE_DEBUG=1 python3 -B tests/source_debug/check.py -v`
+  passed on the same binaries.
+- **E2E-CODE-005 · SOUND-006**. `waves/gatefinal`, CLI `b3ca45761a98`,
+  service `ab588760fedd`. Repeated [both games](../docs/examples/gatehouse.md)
+  from creation through packaging, seven ticks and replay. All 14 PNGs
+  and both WAVs matched `ci/yard1` byte for byte. Invalid frame and
+  overwrite still returned 5.
+- **GUI-UX-005 · GUI-UX-009 · GUI-UX-010 · CINEMA-003 · GUI-EVENT-010 · GUI-LAYOUT-003**.
+  Run `blood test editor/ player/ --dev --engine native --timeout 600 --json`.
+  At `e2c76446`, `cut/studioall2` passed 620/624. Compact spacing hid
+  keyboard destinations in the docked Inspector, short review and returning
+  Cinema view, and clipped [Point actions](../editor/point_shape_tests.blood).
+  The first correction passed 623/624 in `cut/studioall3` but obscured
+  the Follow label. Widening the folded disclosure from 220 to 224 pt
+  restored it. At `fa622105` the integrated editor and player passed
+  624/624 in `cut/studioall4` (identical source tree `ffc79925`).
+  This includes a 384 pt high memory review. The desktop minimum is 560.
+- In `game-view/screens/compacts31/compactedit` (editor `3b97d4700a42`,
+  before the folded width correction), Tab from Position X at 960 × 560,
+  Enter to review and Escape returned to X with 2 still unsaved. Cancel
+  and discard preserved r4. The earlier build clipped both Point actions
+  at 1120 × 900 with larger text in `bay31/compactbase`.
+- On the integrated editor `fa622105` (`5cac95107d58`) use those
+  release tools and the rebuilt 3D project. In
+  `game-view/screens/viewready31/finalpoint`, split Scene, select Enamel
+  Beacon, expand Point, enable Larger text and pick the beacon again.
+  At 1120 × 900 the [41 study](matrix.md#design-41) target, both actions
+  and both cues fit. Entering the instruction and writer left the buttons
+  in place. Escape retained the draft and sent no task. The review still
+  exposes the exact request. At 960 × 560 the Inspector keyboard round
+  trip and discard again preserved r4 (hash prefix `ad45974d1b62`).
+- **SES-PREVIEW-023 · GUI-UX-008**. `cut/graphtarget1` passed both
+  [graphics tests](../integration/graphics_tests.blood) on the same tree,
+  including restart, one-off Final and shared preference review. These
+  are memory Rune and process checks.
+- **PERF-04**. With the editor closed at `fa622105`, the
+  [Linux software fixture](../tools/platform/README.md#linux-headless-regression)
+  passed 16 measured cycles per game plus two warmups and all six Python
+  controls (`waves/steadyend31`). Maximum unloaded resident memory was
+  2,781,184 bytes for the room and 2,772,992 for the arena. Target
+  qualification remains incomplete.
+
+Matching the ledger's primary test by file and name to the preceding Linux
+runs yields 256 of 260 IDs. Count a shared test once per mapped ID. Exclude
+the three [Mac collector](../tools/platform/README.md) controls (PERF-01,
+PERF-02, PERF-03) and the conditional remote editor profile (E2E-UI-002).
+This measures exercised references only. Keep the remaining-work column
+and [manual qualification](#deferred-qualification) open.
+
+## Creator tools and live scenes
+
+31 December 2026 • Linux x86-64, Blood 0.0.26 (`f6f1c44da629`), Clang/LLD 19.
+Base `6e38c99c`. The private `work-20261231/runs` folders below retain
+commands, versions, timings and native results. Use the [focused workflow](../docs/development.md)
+and [build both tool sets](../tools/ci/README.md#reproduce-locally) for
+process checks. Historical runs and test routes do not count as fresh passes.
+
+- **QUAL-01**. At `aac2e904`, declaring the copyable timed frame fixed
+  the lint failure from run 52694153955. The normal local check passed,
+  including 23 headless, 37 tooling and 3 smoke checks (`ci/normal`).
+  Hosted CI and full qualification remain separate.
+- **ECS-ID-002**. At `193510f9`, 16 live, ECS and catalog cases
+  (`ci/instance3`) and 4 [CLI and socket cases](../integration/live_placement_tests.blood)
+  (`ci/placerpc1`) passed. Opening two copies preserved the link inside
+  each, moving one left the other alone, viewer access and stale handles
+  were refused, and both project snapshots matched their starting state.
+
+### Running editor comparisons
+
+At `7a479522` the Linux X11 editor (`aa0df7ac91eb`) ran at 1672 × 941,
+96 DPI, 1×, Mesa software Vulkan. CLI `2c908937fcf4`. Original PNGs,
+silent recordings, input sequences and readbacks are in private
+`screens/glass31` and `screens/tools31`. See the [design catalog](../docs/design/README.md).
+The editor and observations are distinct from the focused tests.
+
+| ID and reference | Native observations | Scope and gaps |
+| --- | --- | --- |
+| SPRITE-003 · 19 | `spritev1` · Shore Crab, frame 3 at tick 16, Shell. Fit and reveal followed the 960 × 560 window. Saved source stayed at r1. | Service `9f6509b18170`. The strip stayed visible. Lower layer controls required scrolling. 15 focused tests passed at `f0190ff3` (`glass/fit3`). |
+| TEXTURE-003 · 20 | `hullv1` · Port, 42 px brush at 86%. The UV marker followed the model. Escape during a drag restored the exact discarded view. After release, the draft remained until Discard. Source stayed at r3. | Same service. Lower-detail hull than the study. Eight tests passed at `15ed6b91` (`glass/tex2`). No load benchmark. |
+| TERRAIN-003 · 11 | `ridgev1` · Raise, 3 m to 3.5 m by keyboard. Three tiles and 111 samples became four and 153. Returning to 3 m restored the same pixels. Project stayed at r5. | Service `b6cbdc9ee985`. Height field only. At 960 × 570 the private storage warning was visible. Stopped at the dirty close prompt. 11 tests passed at `c5669517` (`cut/terrain7`). |
+| CINEMA-003 · 29 | `tools31/camera1` · [Harborlight](../docs/examples/harborlight.md), three published shots. Tick 144 before play and after pause and seek matched exactly. Source stayed at r2. | Same service as Terrain. The camera was too small on the wide canvas. 23 tests passed at `ab78c030` (`cut/cut2`). No speaker-output claim. |
+
+### Deferred qualification
+
+Keep physical Mac Metal presentation, native detach across displays,
+Keychain, VoiceOver, real audio devices, hardware budgets and release
+signing open. Repeat [platform checks](evidence.md) on the matching hosts.
+Defer uncommon display and recovery combinations to that pass. Everyday
+keyboard use, readable focus, input cancellation, permissions, reproducible
+gameplay and safe edits still apply to each change.
 
 ## Linux integration after the native CI change
 

@@ -84,3 +84,32 @@ The live query returns typed ECS values. The project, game SDK and
 inspector use plain JSON field values. The
 [launcher scenario](../../integration/workflow_authoring_tests.blood) follows Treasure
 through a live query, packaging, replay and installed play.
+
+## Preview two occurrences of an authored scene
+
+To try two cabin doors without making two copies of their source, create
+two positioned anchors in the outer scene. Give the door its own object in
+a second scene named `cabin`. Record the allocated IDs from `edit.apply`.
+
+Open the paused world with `world.open` as a writer with `WorldEdit`.
+Include the outer project and scene IDs, its `expected_project_revision`
+and `project_content_generation`, and the world snapshot's current
+revision, observation and content generation with a fresh idempotency key.
+Add this field, substituting the two anchor IDs.
+
+```json
+"placements": [
+  {"scene_id":"cabin","placement_id":"obj-1"},
+  {"scene_id":"cabin","placement_id":"obj-2"}
+]
+```
+
+Use `world.query` to find a row by `object.key`. Match `instance` to
+`cabin`, `source` to the original door ID and `placement` to its anchor.
+Use the returned live object ID for `state.get` and world edits. Never
+construct it from those fields. Reopening the world invalidates old IDs.
+
+This mounts one level at up to 64 distinct outer anchors. A live edit
+affects only that occurrence. It does not write placements into the project
+or the packaged game. The [CLI and socket example](../../integration/live_placement_tests.blood)
+checks both copies, links within each instance, access denial and stale IDs.

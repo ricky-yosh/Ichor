@@ -2,9 +2,12 @@ namespace ichorcmd.launcher
 
 priv const PLAY_USAGE: str = """
 ichor play [DIRECTORY] [--scene ID] [--player ID] [--record NAME]
-           [--actions wasd. | --action-names right,idle] [--capture FILE]
+           [--actions KEYS | --action-names NAME,...] [--capture FILE | --audio FILE]
+Use only keys and action names listed for the active game.
 Use --capture with 1 to 128 actions. The new private JSON file contains
 one 192x120 frame and object mask per action for ichor visual baseline.
+Use --audio with scene game actions to save the service mix as a private WAV.
+A silent turn writes no file. Use separate runs for --capture and --audio.
 """
 
 @derive(std.Json)
@@ -70,11 +73,16 @@ priv fn close_run(endpoint: str, frame: Frame) needs { std.os.Libc, std.sys.Rand
     }
 }
 
-priv fn controls(keys: str, scene_game: bool) -> Option<Vec<i64>> {
+priv fn controls(keys: str, scene_game: bool, spec: Option<ichor.gamecode.GameSpec>) -> Option<Vec<i64>> {
     if keys.is_empty() || keys.len() > 1024 { return .None }
+    let inventory = match spec.clone() { .Some(game) => ichor.input.game_controls(game), .None => [] }
     let actions: Vec<i64> = []
     for c in keys.chars() {
-        let action = ichor.input.game_key(std.text.from_scalar(c)) ?? return .None
+        let action = if scene_game {
+            if spec is .Some(game) && game.controls.is_some() {
+                ichor.input.bound_game_key(inventory, std.text.from_scalar(c)) ?? return .None
+            } else { ichor.input.game_key(std.text.from_scalar(c)) ?? return .None }
+        } else { ichor.input.game_key(std.text.from_scalar(c)) ?? return .None }
         if !scene_game && (c == ' ' || (action != -3 && action != 3 && (action < -1 || action > 1))) { return .None }
         actions.push(action)
     }
@@ -86,22 +94,46 @@ priv fn named_actions(names: str, spec: ichor.gamecode.GameSpec) -> Vec<i64> fai
     for name in names.split(",") {
         if actions.len() == 1024 { fail Problem { message: "Enter at most 1024 actions.", status: 2 } }
         let .Some(code) = ichor.gamecode.action_code(spec, name.trim()) else {
-            fail Problem { message: "Unknown action ${std.json.encode(name)}. Check the active module's bindings.", status: 2 }
+            let message = "Unknown action ${std.json.encode(name)}. Check the active module's bindings."
+            if spec.controls is .Some(_) {
+                let allowed = ""
+                for item in ichor.input.game_controls(spec) {
+                    if !allowed.is_empty() { allowed.push(", ") }
+                    allowed.push(item.action)
+                }
+                fail Problem { message: "${message} Available actions: ${allowed}.", status: 2 }
+            }
+            fail Problem { message, status: 2 }
         }
         actions.push(code)
     }
     actions
 }
 
-priv fn input_help(scene_game: bool) -> str {
+priv fn input_help(scene_game: bool, spec: Option<ichor.gamecode.GameSpec>) -> str {
     let help = "Enter 1 to 1024 actions. Use WASD to move or . to wait."
-    if scene_game { help.push(" Z/C turn, F fire, E interact, X dash, R restart, J jump, T aim.") }
+    if scene_game {
+        let .Some(game) = spec else { return help }
+        let inventory = ichor.input.game_controls(game)
+        if game.controls is .Some(_) {
+            help = "Enter 1 to 1024 actions. Available controls:"
+            for item in inventory {
+                let shortcut = if item.key.is_empty() { "" } else { "${std.text.upper(item.key)} · " }
+                help.push(" ${shortcut}${item.label} [${item.action}, code ${item.code}];")
+            }
+            help.push(" Type :action CODE to play any listed action without a shortcut; Q quits.")
+        } else {
+            help.push(" Z/C turn, F fire, E interact, X dash, R restart, J jump, T aim.")
+            help.push(" Type :action CODE to play an active action directly; Q quits.")
+        }
+    }
     help
 }
 
-priv fn prompt(scene_game: bool) -> Vec<i64> needs { std.sys.Stdio } fails { Problem } {
+priv fn prompt(scene_game: bool, spec: Option<ichor.gamecode.GameSpec>) -> Vec<i64> needs { std.sys.Stdio } fails { Problem } {
+    let hint = prompt_hint(scene_game, spec)
     loop {
-        std.sys.Stdio.write_out("Move (WASD, . wait, Q quit) > ") catch {
+        std.sys.Stdio.write_out("Move ($hint) > ") catch {
             _ => fail Problem { message: "Could not write the input prompt." }
         }
         let bytes = std.bytes.Bytes.new()
@@ -111,10 +143,33 @@ priv fn prompt(scene_game: bool) -> Vec<i64> needs { std.sys.Stdio } fails { Pro
         if n == 0 { return [] }
         let line = (bytes.to_str() ?? "").trim()
         if line == "q" || line == "Q" { return [] }
-        if n == 1026 { fail Problem { message: input_help(scene_game), status: 2 } }
-        if controls(line, scene_game) is .Some(actions) { return actions }
-        std.sys.Stdio.eprintln(input_help(scene_game))
+        if n == 1026 { fail Problem { message: input_help(scene_game, spec), status: 2 } }
+        if line.starts_with(":") {
+            if spec is .Some(game) && action_command(line, game) is .Some(action) { return [action] }
+        } else if controls(line, scene_game, spec) is .Some(actions) { return actions }
+        std.sys.Stdio.eprintln(input_help(scene_game, spec))
     }
+}
+
+priv fn prompt_hint(scene_game: bool, spec: Option<ichor.gamecode.GameSpec>) -> str {
+    if scene_game && spec is .Some(game) {
+        if game.controls is .Some(_) {
+            for item in ichor.input.game_controls(game) {
+                if !item.key.is_empty() { return "listed keys or :action CODE; Q quit" }
+            }
+            return ":action CODE; Q quit"
+        }
+        return "WASD, scene keys or :action CODE; Q quit"
+    }
+    "WASD, . wait, Q quit"
+}
+
+priv fn action_command(line: str, spec: ichor.gamecode.GameSpec) -> Option<i64> {
+    let words = std.text.split_whitespace(line)
+    if words.len() != 2 || words[0] != ":action" { return .None }
+    let code = std.num.parse_i64(words[1]) ?? return .None
+    if ichor.gamecode.action_name(spec, code).is_none() { return .None }
+    .Some(code)
 }
 
 priv fn status(frame: Frame) needs { std.sys.Stdio } fails { Problem } {
@@ -137,19 +192,30 @@ priv fn matches(frame: Frame, build: ichor.gamecode.Build, player: str, scene: s
     frame.authored.game.is_none()
 }
 
+priv fn selected_player(descriptor: ichor.gamecode.Descriptor, scene_id: str, explicit: str) -> str {
+    if !explicit.is_empty() { return explicit.clone() }
+    descriptor.player_start(scene_id) ?? "root"
+}
+
 priv fn play(endpoint: str, current: ichor.rpc.SessionInfo, opts: Options)
     needs { std.os.Libc, std.sys.Stdio, std.sys.Random, std.sys.Fs } fails { Problem } {
     let capturing = !opts.capture.is_empty()
     if capturing && !((try std.sys.Fs.lstat(opts.capture)) is .Err(e) && e.kind is .NotFound) {
         fail Problem { message: "Choose a new --capture file in a writable directory. Existing files and links are never replaced." }
     }
+    if !opts.audio.is_empty() && !((try std.sys.Fs.lstat(opts.audio)) is .Err(e) && e.kind is .NotFound) {
+        fail Problem { message: "Choose a new --audio file in a writable directory. Existing files and links are never replaced." }
+    }
     let interactive = opts.actions.is_empty() && opts.action_names.is_empty()
     if interactive && !std.sys.Stdio.is_tty(0) {
-        fail Problem { message: "Use --actions wasd. or start play in a terminal.", status: 2 }
+        fail Problem { message: "Supply --actions KEYS or start play in a terminal.", status: 2 }
     }
     let code = invoke<ichor.content.Pin, Code>(endpoint, "code.status", .{ project_id: current.project_id.clone() })?
     let .Some(active) = code.active else { fail Problem { message: "No active build. Run ichor build first.", status: 1 } }
     let scene_game = active.descriptor.game.is_some()
+    if !scene_game && !opts.audio.is_empty() {
+        fail Problem { message: "Audio capture requires a scene game.", status: 2 }
+    }
     if !scene_game && !opts.record.is_empty() {
         fail Problem { message: "Recording requires a scene game.", status: 2 }
     }
@@ -158,12 +224,14 @@ priv fn play(endpoint: str, current: ichor.rpc.SessionInfo, opts: Options)
         let .Some(spec) = active.descriptor.game else { fail Problem { message: "Named actions require a scene game.", status: 2 } }
         moves = named_actions(opts.action_names, spec)?
     } else if !interactive {
-        let .Some(input) = controls(opts.actions, scene_game) else { fail Problem { message: input_help(scene_game), status: 2 } }
+        let .Some(input) = controls(opts.actions, scene_game, active.descriptor.game) else {
+            fail Problem { message: input_help(scene_game, active.descriptor.game), status: 2 }
+        }
         moves = input
     }
     let starter = ichor.gamecode.starter(active)
-    let selected = if opts.player.is_empty() { "root" } else { opts.player.clone() }
     let level = if opts.scene.is_empty() { current.scene_id.clone() } else { opts.scene.clone() }
+    let selected = selected_player(active.descriptor, level, opts.player)
     if !active.descriptor.roots.contains(level) {
         fail Problem { message: "Add ${std.json.encode(level)} to roots in module.json and run ichor build. Use ichor scenes to list scene IDs.", status: 2 }
     }
@@ -176,6 +244,7 @@ priv fn play(endpoint: str, current: ichor.rpc.SessionInfo, opts: Options)
         }
     }
     let images = VisualSequence {}
+    let mix = CapturedMix {}
     let frame = invoke<Launch, Frame>(endpoint, "run.start_authored", .{
         project_id: current.project_id.clone(), scene_id: level.clone(), object_id: selected.clone(),
         session_incarnation: current.session_incarnation.clone(), expected_revision: current.revision,
@@ -194,11 +263,11 @@ priv fn play(endpoint: str, current: ichor.rpc.SessionInfo, opts: Options)
         if starter {
             say("Reach the exit six steps right and two up. A wall three steps right blocks the middle three rows.")?
         } else if interactive && scene_game {
-            say(input_help(true))?
+            say(input_help(true, active.descriptor.game))?
         }
         status(frame)?
         loop {
-            if interactive { moves = prompt(scene_game)? }
+            if interactive { moves = prompt(scene_game, active.descriptor.game)? }
             if moves.is_empty() { break }
             let batch = if capturing { control(frame, [moves[images.frames.len()]])? } else { control(frame, moves)? }
             let next = invoke<Control, Frame>(endpoint, "run.play", batch)?
@@ -219,6 +288,9 @@ priv fn play(endpoint: str, current: ichor.rpc.SessionInfo, opts: Options)
             }
             if !interactive { break }
         }
+        if !opts.audio.is_empty() {
+            mix = capture_audio(endpoint, current, active, level, frame)?
+        }
         if !opts.record.is_empty() {
             let request = control(frame, [])?
             request.name = opts.record.clone()
@@ -233,6 +305,7 @@ priv fn play(endpoint: str, current: ichor.rpc.SessionInfo, opts: Options)
         }
     }
     close_run(endpoint, frame)?
+    if !opts.audio.is_empty() { save_audio(mix, opts.audio, frame.tick)? }
     if capturing {
         save_capture(images, opts.capture) catch {
             std.sys.IoError { .. } => fail Problem { message: "Could not save the capture. Choose an unused file in a writable directory." }

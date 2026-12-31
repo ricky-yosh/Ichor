@@ -1,0 +1,88 @@
+namespace ichor.live
+
+priv fn pair() -> ichor.scene.State {
+    let project = ichor.scene.State.new()
+    project.scenes[0].objects.push(.{ object_id: "a", name: "Left", parent_id: "root", position: [-2.0, 0.0, 0.0] })
+    project.scenes[0].objects.push(.{ object_id: "b", name: "Right", parent_id: "root", position: [2.0, 0.0, 0.0] })
+    project.scenes.push(.{ scene_id: "room", objects: [
+        .{ object_id: "root", name: "Room", reference_id: "door", position: [0.0, 0.0, 0.0] },
+        .{ object_id: "door", name: "Door", parent_id: "root", position: [0.0, 0.0, 0.0] },
+    ] })
+    project
+}
+
+priv fn nested(initial: Snapshot, project: ichor.scene.State, key: str, paths: str) -> std.json.Value {
+    command(initial, key, "${source(project)},\"placements\":$paths")
+}
+
+test "ECS-ID-002 typed placements pin their own links and independently render and edit nested assets" {
+    let content = ichor.content.State.new()
+    let project = pair()
+    project.content_generation = publish_texture(mut content, "P3 1 1 255 255 0 0")?
+    project.scenes[1].objects[1].asset_kind = "texture"
+    project.scenes[1].objects[1].asset_id = "tile"
+    let original = std.json.encode(project)
+    let state = State.start("author", project)?
+    let initial = state.snapshot()?
+    let paths = r#"[{"scene_id":"room","placement_id":"b"},{"scene_id":"room","placement_id":"a"}]"#
+    let req = nested(initial, project, "open", paths)
+    let loaded = handle_project(mut state, project, client(), "world.open", req)
+    assert loaded.code == ""
+    let opened = state.snapshot()?
+    assert opened.objects.len() == 7 && opened.door.is_none()
+    let a = ichor.ecs.Key { instance: "room", source: "door", placement: "a" }
+    let b = ichor.ecs.Key { instance: "room", source: "door", placement: "b" }
+    assert state.current.world.placements("door") == [a.clone(), b.clone()]
+    assert state.current.world.resolve(a)? != state.current.world.resolve(b)?
+    let doors = [opened.objects[4].clone(), opened.objects[6].clone()]
+    assert doors[0].key == .Some(a.clone()) && doors[1].key == .Some(b.clone())
+    assert doors[0].object_id != doors[1].object_id && doors[0].source_id == doors[1].source_id
+    for i in 0..2 {
+        let request = camera_request(opened, 16 + i * 32)
+        let reply = render(state, content, client(), "world.render", request)
+        assert reply.code == ""
+        let picture = std.json.decode<Picture>(reply.data.encode())?
+        let .Some(pick) = picture.pick else { assert false; return }
+        assert pick.object_id == doors[i].object_id && pick.source_id == "door"
+    }
+    let motion = edit(opened, "left", "1").encode().replace(opened.objects[0].object_id, doors[0].object_id)
+    assert handle(mut state, client(), "edit.apply", std.json.Value.parse(motion)?).code == ""
+    let moved = state.snapshot()?
+    assert moved.objects[4].position[0] == 1.0 && moved.objects[6].position[0] == 0.0
+    assert handle_project(mut state, project, client(), "world.open", req) == loaded
+    assert view(state) == std.json.encode(moved)
+    let reload = nested(moved, project, "reload", paths)
+    assert handle_project(mut state, project, client(), "world.open", reload).code == ""
+    let fresh = state.snapshot()?
+    assert fresh.objects[4].key == .Some(a) && fresh.objects[4].position[0] == 0.0
+    let stale = edit(fresh, "old", "9").encode().replace(fresh.objects[0].object_id, doors[0].object_id)
+    assert handle(mut state, client(), "edit.apply", std.json.Value.parse(stale)?).code == "identity.stale_handle"
+    assert view(state) == std.json.encode(fresh) && std.json.encode(project) == original
+}
+
+test "ECS-ID-002 missing, duplicate or foreign nested placement rejects the whole open" {
+    let project = pair()
+    let state = State.start("local", project)?
+    let before = state.snapshot()?
+    let good = r#"[{"scene_id":"room","placement_id":"a"}]"#
+    let req = nested(before, project, "restricted", good)
+    let viewer = ichor.rpc.Access { writer: "viewer", edit: true }
+    assert handle_project(mut state, project, viewer, "world.open", req).code == "capability.denied"
+    let cases = [
+        ("unknown", r#"[{"scene_id":"room","placement_id":"x"}]"#, "placement.invalid"),
+        ("cycle", r#"[{"scene_id":"scene-main","placement_id":"root"}]"#, "placement.invalid"),
+        ("missing", r#"[{"scene_id":"room","placement_id":"a"},{"scene_id":"else","placement_id":"b"}]"#, "scene.missing"),
+        ("copy", r#"[{"scene_id":"room","placement_id":"b"},{"scene_id":"room","placement_id":"b"}]"#, "identity.duplicate"),
+        ("payload", r#"[{"scene_id":"room","placement_id":"a","object":{}}]"#, "validation.failed"),
+        ("empty", "[]", "validation.failed"),
+        ("mixed", "$good,\"fixture\":\"paused-door\"", "validation.failed"),
+    ]
+    for (key, paths, error) in cases {
+        let bad = nested(before, project, key, paths)
+        assert handle_project(mut state, project, client(), "world.open", bad).code == error
+        assert view(state) == std.json.encode(before)
+    }
+    project.scenes[1].objects[0].reference_id = "a"
+    assert handle_project(mut state, project, client(), "world.open", req).code == "reference.dangling"
+    assert view(state) == std.json.encode(before)
+}

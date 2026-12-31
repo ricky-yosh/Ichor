@@ -269,7 +269,7 @@ priv fn review(mut v: ui.View<Action>, e: Editor, item: Review, area: PaneRect, 
     let waiting = item.waiting_for_poll()
     let game = !waiting && e.client.can_try_game(item)
     let size: ReviewSize = if game || payload.len() > REVIEW_PAGE || (disclose && show) { .Expanded }
-        else if show { .Standard } else { .Summary }
+        else if show || item.method == "run.start_authored" || item.method == "run.close" { .Standard } else { .Summary }
     let (sheet, available) = review_sheet(mut v, area, a, size, anchor)
     v.scroll("review", sheet) { mut v =>
         review_summary(mut v, a, item, mode)
@@ -313,12 +313,12 @@ priv fn review(mut v: ui.View<Action>, e: Editor, item: Review, area: PaneRect, 
         }
         if game { game_trial_choice(mut v, a, item, available) }
         let trial = item.method == "author.batch.apply" && e.client.allowed("preview.start")
-        // Music owns a retry prompt. Only a matching Position subscription
-        // can accept approval while the service is still reading.
+        // Keep a stable confirm target for supported, delivery-bound reads.
+        // Music owns a separate retry prompt.
         let busy = item.method != "audio.edit" && e.client.pending is .Some(read) &&
             (!item.position_plan.is_empty() || read.work.method == "control.discover" ||
                 (read.grant is .Some(tool) && tool.read)) &&
-            !e.client.own_position_poll(item)
+            !e.client.own_position_poll(item) && !e.client.play_approval_read(item)
         // Keep a keyboard target across recurring background polls. A
         // blocked activation still goes through Session.submit, never a queue.
         let recurring = busy && item.position_plan.is_empty() && e.client.pending is .Some(req) &&
@@ -327,7 +327,8 @@ priv fn review(mut v: ui.View<Action>, e: Editor, item: Review, area: PaneRect, 
         let action = review_submit(item)
         // The paragraph below the actions can be outside a compact sheet.
         // Keep the wait cue on the same keyboard and pointer target.
-        let submit = if recurring && item.point_write() { "Reading… Please wait" }
+        let submit = if item.play_approval is .Waiting { .. } { "Checking run…" }
+        else if recurring && (item.point_write() || item.play_transition()) { "Reading… Please wait" }
         else if disabled {
             if item.method == "author.batch.apply" || item.method == "preview.accept" || item.source_apply_sheet() {
                 "Apply · Reading…"
@@ -382,7 +383,12 @@ fn quiet_hides(decl: ui.engine.Decl, control: ui.Id) -> bool {
 
 priv fn search_width(a: Appearance, width: f32) -> f32 {
     let side = 3.0 * a.target() + 4.0 * a.gap()
-    std.num.min(308.0 * a.scale(), std.num.max(std.num.min(width * 0.32, width - 2.0 * a.gap()), width - 2.0 * side))
+    // Leave room for the actor, Activity and run status beside the search
+    // field, including the extra Restore action in a maximized pane.
+    let preferred = if width >= 952.0 * a.scale() {
+        (width - 768.0 * a.scale()).clamp(224.0 * a.scale(), 304.0 * a.scale())
+    } else { 304.0 * a.scale() }
+    std.num.min(preferred, std.num.max(std.num.min(width * 0.32, width - 2.0 * a.gap()), width - 2.0 * side))
 }
 
 fn workspace_symbol(name: str) -> GlassIcon {
@@ -435,7 +441,8 @@ priv fn header(mut v: ui.View<Action>, e: Editor, root: Root, area: PaneRect, wi
         if rail_hint(e, root.id, "right") { pad.right += a.target() + a.gap() }
     }
     let project_width = std.num.min(preferred, std.num.min(132.0 * a.scale(), std.num.max(0.0, room)))
-    let play = e.client.allowed("game.run") && !e.layout.quiet && width >= 900
+    let project_play = e.client.project_play_access()
+    let play = (project_play || e.client.allowed("game.run")) && !e.layout.quiet && width >= 900
     let side_buttons = if zoom { 3.0 * a.target() + 2.0 * a.gap() } else { 2.0 * a.target() + a.gap() }
     let show_focus = e.layout.quiet || !zoom || side >= side_buttons
     let focus = if e.layout.quiet { "Exit Focus" } else { "Focus" }
@@ -459,7 +466,13 @@ priv fn header(mut v: ui.View<Action>, e: Editor, root: Root, area: PaneRect, wi
             a.icon(mut v, "focus", focus, .Focus, if e.layout.quiet { .Selected } else { .Normal }, .Change(.Quiet))
         }
         if play {
-            a.icon(mut v, "play", "Open Play", .Play, .Selected, .Change(.Open { window: root.id, kind: "Play" }))
+            let action: Action = if project_play {
+                .PlayProject(root.id)
+            } else {
+                .Change(.Open { window: root.id, kind: "Play" })
+            }
+            a.icon(mut v, "play", if project_play { "Play project" } else { "Open Play" },
+                .Play, .Selected, move action)
         }
     }
     if root.id != 1 || e.layout.quiet || edge == "header" { return }
@@ -479,6 +492,19 @@ priv fn header(mut v: ui.View<Action>, e: Editor, root: Root, area: PaneRect, wi
 // jobs, replies or coauthor edits never change the pane geometry.
 fn separate_status(a: Appearance, width: u64) -> bool { width.to_f32() < 952.0 * a.scale() }
 
+// Keep the exact read result in Session and the run inspector. Only
+// verified successes get quieter copy in the persistent window header.
+fn Editor.play_signal(e: Editor, raw: str) -> str {
+    if !e.last_error.is_empty() || !e.notice.is_empty() { return raw.clone() }
+    if e.studio.status == "code.status complete" && raw == "code.status · See result" {
+        return if e.studio.builds is .Some(builds) && builds.active.is_some() { "Build active" } else { "Project ready" }
+    }
+    if e.studio.run.is_some() && e.studio.status == "run.render complete" &&
+        raw.starts_with("run.render · revision ") { return "Private play" }
+    if e.studio.status == "run.close complete" && raw.starts_with("run.close · ") { return "Play ended" }
+    raw.clone()
+}
+
 priv fn signals(mut v: ui.View<Action>, e: Editor, root: Root, integrated: bool = false) {
     let c = e.client
     let a = e.appearance
@@ -488,7 +514,7 @@ priv fn signals(mut v: ui.View<Action>, e: Editor, root: Root, integrated: bool 
     let pad = ui.Insets.xy(gap, 0.0)
     if shown {
         pad.left = (v.width() + search_width(a, v.width())) * 0.5 + gap
-        let count: f32 = if e.layout.quiet { 1.0 } else if c.allowed("game.run") { 3.0 } else { 2.0 }
+        let count: f32 = if e.layout.quiet { 1.0 } else if c.project_play_access() || c.allowed("game.run") { 3.0 } else { 2.0 }
         if e.zoom.contains(root.id) { count += 1.0 }
         pad.right = (a.target() + gap) * count + 2.0 * gap
     }
@@ -502,7 +528,7 @@ priv fn signals(mut v: ui.View<Action>, e: Editor, root: Root, integrated: bool 
     if c.pending is .Some(req) && !(req.reason is .Poll || req.reason is .Watch(_) || req.reason is .RefreshCatalog) {
         pending = "Pending · ${req.work.method}"
     }
-    let status = if e.notice.is_empty() { e.navigation_status() } else { "${c.status} · ${e.notice}" }
+    let status = if e.notice.is_empty() { e.play_signal(e.navigation_status()) } else { "${c.status} · ${e.notice}" }
     v.row("state", ui.Box { gap, h: .Fixed(h), pad, align: .Center }) { mut v =>
         let style = a.caption_style(mut v, if e.last_error.is_empty() { .Muted } else { .Error })
         if c.phase == .Live && c.projection is .Some(p) && c.catalog is .Some(cat) {
@@ -537,7 +563,7 @@ priv fn signals(mut v: ui.View<Action>, e: Editor, root: Root, integrated: bool 
                 if !progress.is_empty() { v.describe(0, progress) }
             }
             let size = if cue || jobs { 0.20 } else { 0.32 }
-            let session = if shown { ui.Sizing.Fixed(std.num.min(118.0 * a.scale(), room * size)) } else { ui.Sizing.Fill }
+            let session = if shown { ui.Sizing.Fixed(std.num.min(120.0 * a.scale(), std.num.max(52.0 * a.scale(), room * size))) } else { ui.Sizing.Fill }
             if shown && root.id == 1 && e.private_inline(v.width().to_u64()) {
                 let line = (h - gap) * 0.5
                 v.col("drafts", ui.Box { w: .Fixed(140.0 * a.scale()), h: .Fixed(line * 2.0) }) { mut v =>
