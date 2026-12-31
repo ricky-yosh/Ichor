@@ -69,6 +69,7 @@ The [Actor example](docs/examples/actors.md) shows how to edit the scene,
 read a player's starting health in Blood and save progress in an installed game.
 [Define a custom component](docs/examples/components.md) to give a player
 a reward and tune it in the scene.
+[Set a scene directional sun](docs/examples/sun.md) through the same CLI.
 Use `--template roguelike` or `--template shooter` to explore combat,
 camera controls and [two editable games](docs/examples/editable-games.md).
 You can [save and replay a run](docs/examples/recordings.md) or

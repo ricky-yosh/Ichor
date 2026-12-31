@@ -7,6 +7,8 @@ fn MeshDocument.render(doc: MeshDocument, extra: u64 = 0) -> ichor.mesh.Frame fa
         ichor.mesh.Selection { kind: doc.input.mode.clone(), ids: doc.input.ids.clone() }, extra)?
 }
 
+fn mesh_draft_host_open(root: Root, open: bool) -> bool { !root.suspended && open }
+
 // An image belongs to the window surface that received it. Keep suspended
 // input in the document, release the GPU copy, and reconstruct on return.
 fn synchronize_mesh(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs { ui.WindowHost } {
@@ -14,7 +16,7 @@ fn synchronize_mesh(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs
     let wanted: Map<u64, (u64, u64)> = Map.new()
     if e.client.phase == .Live && e.client.allowed("author.source.inspect") {
         for root in e.layout.roots {
-            if root.suspended || !runner.is_open(root.id) { continue }
+            if !mesh_draft_host_open(root, runner.is_open(root.id)) { continue }
             for group in root.groups {
                 if !e.visible(root, group) { continue }
                 if e.mesh.views.get_view(group.active) is .Some(doc) && !doc.offline && !doc.awaiting_source {
@@ -45,8 +47,107 @@ fn synchronize_mesh(mut e: Editor, mut runner: ui.app.Runner<u64, Action>) needs
         runner.invalidate(window)
         runner.wake_now()
     }
+
+    // Only active, visible empty Mesh editors with a staged first-shape
+    // command enter this path. Cache by the staged command so typing rights
+    // or placement fields never rebuilds geometry or projection.
+    let draft_wanted: Map<u64, (u64, str)> = Map.new()
+    for root in e.layout.roots {
+        if !mesh_draft_host_open(root, runner.is_open(root.id)) { continue }
+        for group in root.groups {
+            if !e.visible(root, group) { continue }
+            let id = group.active
+            if e.mesh.views.contains(id) || !e.client.mesh_writer() { continue }
+            let .Some(projection) = e.client.projection else { continue }
+            if !projection.stale.is_empty() { continue }
+            let .Some(state) = e.client.sources.get_view(id) else { continue }
+            if state.kind == "mesh" && state.commands.len() == 1 {
+                draft_wanted.insert(id, (root.id, state.commands[0].encode()))
+            }
+        }
+    }
+    for id in e.mesh.drafts.keys_view().to_vec() {
+        let valid = if e.mesh.drafts.get_view(id) is .Some(pic) && draft_wanted.lookup(id) is .Some((window, command)) {
+            mesh_draft_identity(pic, window, runner.window_handle(window), command)
+        } else { false }
+        if !valid && e.mesh.drafts.remove(id) is .Some(old) {
+            release(mut runner, old.window, old.surface, old.image)
+        }
+    }
+    for id in draft_wanted.keys_view() {
+        if e.mesh.drafts.contains(id) { continue }
+        let .Some((window, command_key)) = draft_wanted.lookup(id) else { continue }
+        let .Some(state) = e.client.sources.get_view(id) else { continue }
+        let .Some(mesh) = mesh_creation_mesh(state) else { continue }
+        let input = MeshInput {}
+        let camera = ichor.mesh.Camera { yaw: input.yaw, pitch: input.pitch, zoom: input.zoom }
+        let selection = ichor.mesh.Selection { kind: "face", ids: [] }
+        let .Ok(frame) = try ichor.mesh.frame(mesh, camera, selection) else { continue }
+        let image = ui.ImageId.none()
+        let _ = runner.with_window(window) { mut host =>
+            image = host.upload_image(frame.pixels, frame.columns(), ichor.mesh.HEIGHT)
+        }
+        if image.is_none() { continue }
+        e.mesh.drafts.insert(id, MeshDraftImage { window, surface: runner.window_handle(window), command: command_key, image })
+        runner.invalidate(window)
+        runner.wake_now()
+    }
 }
 
+fn mesh_draft_identity(pic: MeshDraftImage, window: u64, surface: u64, command: str) -> bool {
+    pic.window == window && pic.surface == surface && pic.command == command && !pic.image.is_none()
+}
+
+// Keep the first-shape preview bound to the one source command that will be
+// sent to the normal plan/apply path. A malformed or multi-command draft has
+// no creation preview.
+fn mesh_creation_mesh(state: SourcePanel) -> Option<ichor.mesh.Mesh> {
+    if state.kind != "mesh" || state.commands.len() != 1 { return .None }
+    let command = state.commands[0]
+    let .Ok(mesh) = try ichor.mesh.preview(.Null, command) else { return .None }
+    .Some(mesh)
+}
+
+fn mesh_creation_spec(action: MeshAction) -> Option<(std.json.Value, str)> {
+    let (shape, description) = match action {
+        .Cylinder => (r#"{"op":"mesh.profile","profile":[[0,0.5],[1,0.5]],"segments":16,"cap_bottom":true,"cap_top":true}"#,
+            "Cylinder · 1 m tall · 16 sides · Editable caps"),
+        .TaperedPost => (r#"{"op":"mesh.profile","profile":[[0,0.34],[0.18,0.34],[0.22,0.28],[1.75,0.2],[1.82,0.16]],"segments":12,"cap_bottom":true,"cap_top":true}"#,
+            "Tapered post · 1.82 m tall · 12 sides · Stepped foot"),
+        .Create => (r#"{"op":"mesh.box","min":[-1,0,-0.5],"max":[1,1,0.5]}"#,
+            "Split box · 2 × 1 × 1 m · Split top"),
+        _ => return .None,
+    }
+    let command = std.json.Value.parse(shape) ?? return .None
+    .Some((command, description))
+}
+
+fn mesh_creation_fit(a: Appearance, width: f32) -> (bool, f32) {
+    let w = width.max(1.0)
+    let scale = a.scale()
+    if w >= 900.0 * scale {
+        return (true, ((w - a.gap()) * 0.56).clamp(480.0 * scale, 816.0 * scale))
+    }
+    (false, w.min(816.0 * scale))
+}
+
+fn mesh_creation_layout_width(a: Appearance, width: f32, preview: f32) -> f32 {
+    (preview + a.gap() + 520.0 * a.scale()).min(width.max(1.0))
+}
+
+priv fn mesh_creation_preview(mut v: ui.View<Action>, e: Editor, id: u64, width: f32) {
+    let .Some(pic) = e.mesh.drafts.get_view(id) else { return }
+    let .Some(state) = e.client.sources.get_view(id) else { return }
+    let a = e.appearance
+    let w = width.min(816.0 * a.scale()).max(1.0)
+    let image_w = (w - 2.0 * a.gap()).max(1.0)
+    let h = image_w * ichor.mesh.HEIGHT.to_f32() / ichor.mesh.WIDTH.to_f32()
+    v.col("mesh-create-preview", ui.Box { w: .Fixed(w), gap: a.gap(), style: a.style(mut v, .Canvas), pad: ui.Insets.all(a.gap()) }) { mut v =>
+        a.heading(mut v, "Unsaved mesh")
+        v.image("mesh-draft-surface", ui.Size { w: image_w, h }, pic.image)
+        paragraph(mut v, state.summary, a)
+    }
+}
 fn mesh_button(mut v: ui.View<Action>, a: Appearance, id: u64, label: str, move action: MeshAction,
     selected: bool = false) {
     a.button(mut v, "mesh-$label", label, if selected { .Selected } else { .Normal },
@@ -186,10 +287,45 @@ fn mesh_panel(mut v: ui.View<Action>, e: Editor, panel: Panel, p: Projection) {
             a.heading(mut v, "Inspect a mesh")
             a.label(mut v, "Enter a source ID or browse saved meshes.")
         } else {
-            a.heading(mut v, "Edit a mesh")
-            a.label(mut v, "Inspect a mesh or choose its name, rights and placement below.")
-            if e.can_create_mesh(id) { mesh_button(mut v, a, id, "Create split box", .Create) }
+            if e.can_create_mesh(id) {
+                let area = pane_content_size(e, id, v.width(), v.height())
+                a.command_group(mut v, "mesh-create-actions", area.w,
+                    ["Create split box", "Create cylinder", "Create tapered post"]) { mut v =>
+                    mesh_button(mut v, a, id, "Create split box", .Create)
+                    mesh_button(mut v, a, id, "Create cylinder", .Cylinder)
+                    mesh_button(mut v, a, id, "Create tapered post", .TaperedPost)
+                }
+            } else if !e.mesh.drafts.contains(id) {
+                a.heading(mut v, "Edit a mesh")
+                a.label(mut v, "Inspect a mesh or choose its name, rights and placement below.")
+            }
         }
     }
-    source_controls(mut v, e, panel)
+    let has_draft = e.mesh.drafts.contains(id) && e.client.sources.get_view(id) is .Some(state) &&
+        state.kind == "mesh" && state.commands.len() == 1
+    if has_draft {
+        let width = pane_content_size(e, id, v.width(), v.height()).w.max(1.0)
+        let gap = a.gap()
+        let (beside, preview_width) = mesh_creation_fit(a, width)
+        if beside {
+            let layout_width = mesh_creation_layout_width(a, width, preview_width)
+            v.row("mesh-create-layout", ui.Box { w: .Fixed(layout_width), gap, align: .Start }) { mut v =>
+                mesh_creation_preview(mut v, e, id, preview_width)
+                v.col("mesh-create-fields", ui.Box { w: .Fixed((layout_width - gap - preview_width).max(1.0)), gap: a.gap() }) { mut v =>
+                    source_controls(mut v, e, panel, SourceControlOptions {
+                        available: .Some(layout_width - gap - preview_width), creation: true })
+                }
+            }
+        } else {
+            v.col("mesh-create-layout", ui.Box { w: .Fixed(width), gap: a.gap(), align: .Center }) { mut v =>
+                mesh_creation_preview(mut v, e, id, width.min(816.0 * a.scale()))
+                v.col("mesh-create-fields", ui.Box { w: .Fixed(width), gap: a.gap() }) { mut v =>
+                    source_controls(mut v, e, panel, SourceControlOptions {
+                        available: .Some(width), creation: true })
+                }
+            }
+        }
+    } else {
+        source_controls(mut v, e, panel)
+    }
 }

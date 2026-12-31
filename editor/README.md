@@ -413,6 +413,21 @@ automatic resubmission. Inspect an unresolved operation before dismissing it.
 4. For each change, compare running editor captures with the referenced
    stills and motion. Exercise interactions and accessibility in the app.
 
+### Sea Glass scale
+
+Keep work in the canvas. Move infrequent controls behind a named disclosure,
+keep the primary action visible and show only one owner for each command.
+For example, opening the play controls leaves the game visible. Editing a
+material shows the draft and its effect before publication. Use a precise
+problem and a next action instead of a raw success receipt.
+
+| Role | Specification |
+| --- | --- |
+| Spacing | Choose 4, 8, 12, 16, 24, 32 or 48 pt before scaling. Tight pairs use 4, related controls 8, interior padding 12, sections 16 or 24. Reserve 32 and 48 for major separation. Measure text, art and available space independently. |
+| Type | 14 pt regular body, medium controls, semibold primary actions, 18 pt semibold headings. Target 20 and 24 pt line boxes respectively. Let Rune measure glyphs, wrap and expand for larger text. These targets are not fixed clipping heights. |
+| Hierarchy | [Palette](palette.blood) and [roles](theme.blood) own paper, canvas, deep teal text and mint selection. Use flat surfaces with one 1 pt edge, 8 pt control and 12 pt card radii. Float tools at 10% shadow and menus at 14%, 4 pt down. High contrast removes shadow and strengthens the edge. |
+| Actions | One [round-ended line icon family](glass_icons.blood) on a 36-unit grid with 1.8-unit strokes (2.4 high contrast). Center in a scaled 32 pt minimum target. Give every icon a verb, a native accessible name and a keyboard route. Prefer text for unfamiliar actions. |
+
 Use **High contrast** and **Larger text** to change the shared controls
 while editing. Larger text scales type, spacing and control height to
 125%. The settings belong to the editor. They leave display scale,

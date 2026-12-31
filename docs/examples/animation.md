@@ -81,3 +81,6 @@ commands returns to the graph. Drawing consumes no markers and never
 applies root displacement to the actor or moves its collision shape.
 Replaying the same committed state reproduces the pose. Only clips in
 the bound, published animation are available to these commands.
+
+For a complete editable project with an idle/walk actor, see
+[Build and edit an animated explorer](actor-motion.md).

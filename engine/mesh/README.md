@@ -42,6 +42,30 @@ Here is the `commands` array for a new rail on an existing object named
 ]
 ```
 
+For a tapered harbor post, replace `mesh.box` with `mesh.profile`. Profile
+samples are `[height_m, radius_m]` pairs in strictly ascending Y order.
+Segments are bounded to 3…128 and both cap flags are explicit. The generated
+quads and cap triangles use ordinary persistent vertex, edge and face IDs,
+so subsequent inspection, selection, edits, Undo and publication use the same
+source APIs as hand-authored meshes.
+
+```json
+[
+  {"op":"source.create","kind":"mesh","name":"Harbor post","license":"CC0","notice":"Ichor sample","placements":["root"]},
+  {"op":"mesh.profile","profile":[[0.0,0.34],[0.18,0.34],[0.22,0.28],[1.75,0.20],[1.82,0.16]],"segments":12,"cap_bottom":true,"cap_top":true}
+]
+```
+
+The side surface has one quad per segment and profile interval. UV U runs
+around the post with a seam at the first longitudinal edge; V follows height
+from zero to one. Shading is smooth around the post and keeps the profile
+creases sharp. Each cap is a UV-mapped triangle fan with outward winding.
+The top cap starts selected when present, ready for a group extrusion.
+Omit both caps by setting their flags to false for a hollow tube.
+The command rejects nonfinite or nonpositive radii, unordered or repeated
+heights, and meshes over the existing triangle limit without changing source
+state.
+
 For a new asset choose a fresh `asset_id`, set `source_revision` to 0,
 `schema` to 1 and `scope` to `shared`. Include the pinned `project_id`,
 `scene_id`, `expected_revision`, `content_generation` and `catalog`.

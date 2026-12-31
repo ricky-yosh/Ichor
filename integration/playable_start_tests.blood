@@ -1,0 +1,95 @@
+namespace ichorchecks
+
+priv fn started_game(project: str, child: str) -> std.json.Value
+    needs { std.sys.Fs, std.test.Asserts, std.os.Libc }
+    fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let path = "$project/module.json"
+    let module = json(std.sys.Fs.read_text(path)?)
+    let game = put(field(module, "game"), "systems",
+        json(r#"[{"id":"walker","reads":["actors"],"writes":["actors"]}]"#))
+    let game = put(game, "controls", json(r#"[{"code":1,"label":"Step"},{"code":37,"label":"Boost"}]"#))
+    let game = put(game, "actions", json(r#"[{"code":37,"action":"boost"}]"#))
+    let module = put(module, "game", game)
+    let start = obj([("scene_id", str_value("scene-main")), ("object_id", str_value(child))])
+    let module = put(module, "starts", array([start]))
+    overwrite(path, module.encode())?
+    overwrite("$project/src/game.blood", r#"namespace game
+
+pub fn register() -> Vec<System> { [.{ id: "walker", update: walk }] }
+
+priv fn walk(input: GameInput, prior: GameOutput, mut out: Changes) {
+    let .Some(player) = actor(input, prior, input.world.player_id) else { return }
+    let step: f64 = match input.action { "right" => 1.0, "boost" => 10.0, _ => 0.0 }
+    if step != 0.0 {
+        player.position[0] += step
+        out.put.push(player.clone())
+    }
+}
+"#)?
+    module
+}
+
+priv fn started_position(output: str, tick: u64, player: str, expected: str)
+    needs { std.test.Asserts } fails { std.NotFound } {
+    let found = false
+    for line in output.split("\n") {
+        if line.starts_with("Tick $tick  Player ${std.json.encode(player)}  Position ") {
+            assert !found && equivalent(json(std.text.split_once(line, "Position ")?.after), json(expected))
+            found = true
+        }
+    }
+    assert found
+}
+
+test "E2E-CODE-005 authored transformed child is the default CLI and installed player" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = temporary()?
+        defer Workspace.close(move dir)
+        let h = App.new(dir.path())
+        let project = h.select_project("Starter child")
+        defer close_project(project)
+        let _ = h.launch("new", ["--template", "3d", "--headless"])?
+
+        let edit = json(r#"{"target":"project","project_id":"Starter child","scene_id":"scene-main",
+            "expected_revision":0,"content_generation":"cg-1","idempotency_key":"child-start",
+            "commands":[{"op":"entity.create","temp_id":"courier","parent":{"object_id":"root"},"name":"Courier"},
+                {"op":"component.add","object":{"temp_id":"courier"},"type":"Transform",
+                    "value":{"position":[2,0,0]}}]}"#)
+        let created = h.local("edit.apply", edit)?
+        let child = text(created, "allocated.courier")
+        assert !child.is_empty() && child != "root"
+        let module = started_game(project, child)?
+        let pkg = h.release("CC0", "Authored child start")?
+
+        let capture = dir.join("start.json")?
+        let run = h.launch("play", ["--action-names", "right,boost", "--record", "Child start", "--capture", capture.clone()])?
+        started_position(run, 2, child, "[13,0,0]")?
+        let trace = json(h.launch("replay", ["--id", recorded_id(run, true), "--json"])?)
+        assert number(trace, "verified_ticks") == 2
+        let explicit = h.launch("play", ["--player", "root", "--action-names", "boost"])?
+        started_position(explicit, 1, "root", "[10,0,0]")?
+        let key = h.launch("play", ["--actions", "e"], 2)?
+        assert key.contains("Available controls:") && key.contains("[boost, code 37]")
+        let name = h.launch("play", ["--action-names", "interact"], 2)?
+        assert name.contains("Unknown action") && name.contains("interact") && name.contains("boost")
+        let invalid = put(module, "starts", json(r#"[{"scene_id":"scene-main","object_id":"missing-start"}]"#))
+        overwrite("$project/module.json", invalid.encode())?
+        let blocked = h.launch("package", ["--license", "CC0", "--notice", "Missing start target"], 1)?
+        assert blocked.contains("export.root")
+        let _ = h.launch("close")?
+
+        let installed = dir.join("Installed")?
+        let _ = installer(["install", installed.clone(), pkg.path.clone(), pkg.id.clone()])?
+        let played = installer(["play", installed.clone(), pkg.id.clone(), "--actions", "[1,37]"])?
+        assert text(played, "player_id") == child && number(played, "game.tick") == 2
+        assert real(by_id(field(played, "game.actors"), "root"), "position.0") == 0.0
+        assert real(by_id(field(played, "game.actors"), child), "position.0") == 13.0
+        let before = text(played, "save_hash")
+        let denied = installer(["play", installed.clone(), pkg.id.clone(), "--actions", "[1,0,37]"], "usage")?
+        assert text(denied, "input").contains("Action code 0 is not listed")
+        let after = installer(["play", installed.clone(), pkg.id.clone(), "--actions", "[1]"])?
+        assert text(after, "player_id") == child && number(after, "game.tick") == 3
+        assert real(by_id(field(after, "game.actors"), child), "position.0") == 14.0
+        assert text(after, "save_hash") != before
+    }
+}

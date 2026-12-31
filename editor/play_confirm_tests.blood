@@ -1,0 +1,136 @@
+namespace ichoreditor
+
+priv fn authored_play_review() -> Editor needs { std.test.Asserts } {
+    let catalog = ichor.catalog.State.new()
+    let scene = ichor.scene.State.new()
+    let e = connected(mut catalog, mut scene)
+    let .Some(cat) = e.client.catalog.clone() else { assert false; return e }
+    for name in ["game.run", "code.status", "run.start_authored", "code.build"] {
+        if cat.lookup(name).is_none() {
+            cat.tools.push(Tool { name: name.clone(), effect: "private project play", read: name == "code.status" })
+        }
+    }
+    e.client.catalog = .Some(cat)
+    e.change(.Open { window: 1, kind: "Build and play" })
+    let .Some(p) = e.client.projection.clone() else { assert false; return e }
+    e.studio.builds = .Some(BuildState {
+        project_id: p.snapshot.project_id.clone(), project_revision: p.snapshot.revision,
+        source_digest: "source-play", candidate: .None,
+        active: .Some(ModuleBuild {
+            project_id: p.snapshot.project_id.clone(), source_digest: "source-play", build_digest: "build-play",
+            content_generation: p.snapshot.content_generation.clone(), profile: "development",
+            descriptor: ModuleRoots { roots: [p.snapshot.scene_id.clone()] },
+        }),
+    })
+    let .Some(panel) = e.layout.canonical("Build and play") else { assert false; return e }
+    e.select(panel, "root", 0)
+    e.run_action(panel, "run.start_authored")
+    assert e.client.review is .Some(review) && review.method == "run.start_authored"
+    e
+}
+
+priv fn authored_play_poll(mut e: Editor) -> Work needs { std.test.Asserts } {
+    e.client.poll()
+    let .Some(pending) = e.client.pending.clone() else { assert false; return Work { endpoint: "", id: 0, method: "", params: .Null } }
+    assert pending.work.method == "session.subscribe" && pending.reason is .Poll
+    pending.sent = true
+    e.client.pending = .Some(pending.clone())
+    pending.work
+}
+
+priv fn authored_poll_reply(mut e: Editor, work: Work, reply: ichor.rpc.Reply) {
+    e.answer(work.answer(reply.clone()), 90)
+}
+
+test "Authored play consumes one accepted click after the exact subscription and never steps a game" {
+    let state = ichor.scene.State.new()
+    let e = authored_play_review()
+    let poll = authored_play_poll(mut e)
+    e.client.submit()
+    let .Some(waiting) = e.client.review.clone() else { assert false; return }
+    assert waiting.play_approval is .Waiting { delivery, .. } && delivery == poll.delivery
+    let next = e.client.next
+    e.client.submit()
+    assert e.client.next == next && e.client.pending is .Some(read) && read.work.delivery == poll.delivery
+    let data = ichor.scene.handle(mut state, ichor.rpc.Access { writer: "human", edit: true }, poll.method, poll.params)
+    authored_poll_reply(mut e, poll, data)
+    let .Some(write) = e.client.pending.clone() else { assert false; return }
+    assert write.reason is .Submit(item) && item.method == "run.start_authored"
+    assert write.work.method == "run.start_authored" && e.client.review.is_none()
+    assert e.studio.run.is_none() && e.client.game.is_none() && state.revision == 0
+    e.client.submit()
+    assert e.client.pending is .Some(same) && same.work.id == write.work.id && state.revision == 0
+}
+
+test "Stale poll envelopes and changed launch pins discard consent without submission" {
+    let state = ichor.scene.State.new()
+    let stale_envelope = authored_play_review()
+    let poll = authored_play_poll(mut stale_envelope)
+    stale_envelope.client.submit()
+    let wrong = poll.answer(ichor.scene.handle(mut state, ichor.rpc.Access { writer: "human", edit: true },
+        poll.method, poll.params))
+    wrong.delivery = "retired-delivery"
+    stale_envelope.answer(wrong, 90)
+    assert stale_envelope.client.review is .Some(review) && review.play_approval is .Waiting { .. }
+    assert stale_envelope.client.pending is .Some(read) && read.work.delivery == poll.delivery
+
+    let changed = authored_play_review()
+    let next_poll = authored_play_poll(mut changed)
+    changed.client.submit()
+    let .Some(builds) = changed.studio.builds.clone() else { assert false; return }
+    let .Some(build) = builds.active.clone() else { assert false; return }
+    build.build_digest = "build-replaced"
+    builds.active = .Some(build)
+    changed.studio.builds = .Some(builds)
+    let data = ichor.scene.handle(mut state, ichor.rpc.Access { writer: "human", edit: true },
+        next_poll.method, next_poll.params)
+    changed.answer(next_poll.answer(move data), 91)
+    assert changed.client.pending.is_none() && changed.client.review.is_none()
+    assert changed.studio.run.is_none() && changed.client.game.is_none() && state.revision == 0
+}
+
+test "Cancellation, failed or denied reads, and unrelated work never inherit play consent" {
+    let cancelled = authored_play_review()
+    let poll = authored_play_poll(mut cancelled)
+    cancelled.client.submit()
+    cancelled.client.review = .None
+    authored_poll_reply(mut cancelled, poll, ichor.rpc.success(std.json.Value.Null))
+    assert !(cancelled.client.pending is .Some(write) && write.work.method == "run.start_authored")
+    assert cancelled.studio.run.is_none() && cancelled.client.game.is_none()
+
+    let failed = authored_play_review()
+    let failed_poll = authored_play_poll(mut failed)
+    failed.client.submit()
+    authored_poll_reply(mut failed, failed_poll, ichor.rpc.reject("scene.denied"))
+    assert failed.client.phase == .Lost && failed.client.review.is_none()
+    assert failed.studio.run.is_none() && failed.client.game.is_none()
+
+    let denied = authored_play_review()
+    let denied_poll = authored_play_poll(mut denied)
+    denied.client.submit()
+    authored_poll_reply(mut denied, denied_poll, ichor.rpc.reject("capability.denied"))
+    assert denied.client.phase == .Lost && denied.client.pending.is_none() && denied.client.review.is_none()
+    assert denied.studio.run.is_none() && denied.client.game.is_none()
+
+    let unrelated = authored_play_review()
+    unrelated.client.queue("code.status", .Null, .Discover)
+    unrelated.client.submit()
+    assert unrelated.client.review is .Some(review) && review.play_approval == .Idle
+    assert unrelated.client.pending is .Some(read) && read.work.method == "code.status"
+}
+
+test "Replacing the launch grant during a real subscription reply invalidates pending play approval" {
+    let state = ichor.scene.State.new()
+    let e = authored_play_review()
+    let poll = authored_play_poll(mut e)
+    e.client.submit()
+    let .Some(cat) = e.client.catalog.clone() else { assert false; return }
+    for index in 0..cat.tools.len() {
+        if cat.tools[index].name == "run.start_authored" { cat.tools[index].contract = "replaced" }
+    }
+    e.client.catalog = .Some(move cat)
+    let data = ichor.scene.handle(mut state, ichor.rpc.Access { writer: "human", edit: true }, poll.method, poll.params)
+    authored_poll_reply(mut e, poll, data)
+    assert e.client.pending.is_none() && e.client.review.is_none()
+    assert e.studio.run.is_none() && e.client.game.is_none() && state.revision == 0
+}

@@ -47,6 +47,11 @@ enum Phase { Welcome, Choose, Confirm, Live, Lost }
 // Request idle time for one review after one read. Neither state is approval.
 enum MusicRetry { Idle, Waiting(str), Ready(u64) }
 
+// A click may wait once for an exact in-flight scene or Activity refresh.
+// The editor consumes it after the pane, build and live run guards run.
+@derive(Eq)
+enum PlayApproval { Idle, Waiting { delivery: str, consent: str }, Ready }
+
 struct Review {
     owner: u64,
     method: str,
@@ -60,6 +65,7 @@ struct Review {
     trial_position_stamp: str = "",
     approval_poll: str = "",
     music_retry: MusicRetry = .Idle,
+    play_approval: PlayApproval = .Idle,
     // A missed click changes the label only. It never authorizes a send.
     point_retry: bool = false,
     page: u64 = 0,
@@ -268,10 +274,104 @@ fn Session.plan(mut c: Session, owner: u64) {
     c.queue("author.batch.plan", params, .Plan { owner, draft })
 }
 
+fn Review.play_transition(item: Review) -> bool {
+    item.method == "run.start_authored" || item.method == "run.close"
+}
+
+fn Session.play_review_current(c: Session, item: Review) -> bool {
+    if item.method == "run.close" { return c.disclose_request(item) }
+    if item.method != "run.start_authored" || text_at(item.params, "target") != "run" ||
+        text_at(item.params, "session_incarnation") != item.session ||
+        text_at(item.params, "project_id") != c.target.project || text_at(item.params, "scene_id") != c.target.scene ||
+        text_at(item.params, "build_digest").is_empty() || text_at(item.params, "object_id").is_empty() ||
+        text_at(item.params, "idempotency_key").is_empty() { return false }
+    let .Some(p) = c.projection else { return false }
+    if !p.stale.is_empty() || p.snapshot.project_id != c.target.project || p.snapshot.scene_id != c.target.scene ||
+        (item.params.get("expected_revision") ?? .Null).as_u64() != .Some(p.snapshot.revision) ||
+        text_at(item.params, "content_generation") != p.snapshot.content_generation { return false }
+    for actor in p.snapshot.objects {
+        if actor.object_id == text_at(item.params, "object_id") && actor.position.len() == 3 { return true }
+    }
+    false
+}
+
+fn Session.play_approval_read(c: Session, item: Review) -> bool {
+    item.play_transition() && c.phase == .Live && c.recovery.is_none() && c.unresolved.is_none() &&
+        c.pending is .Some(req) && req.sent && (c.current_subscription() || c.refreshing_jobs()) &&
+        c.play_review_current(item)
+}
+
+fn Session.play_consent(c: Session, item: Review) -> str {
+    let .Some(cat) = c.catalog else { return "" }
+    let .Some(grant) = cat.lookup(item.method) else { return "" }
+    let fields: Vec<str> = ["${item.owner}", item.method.clone(), item.params.encode(), item.catalog.clone(),
+        item.session.clone(), std.json.encode(grant), "${c.authorization_epoch}", "${c.lifecycle.generation}"]
+    std.enc.hex_32(std.hash.blake3(std.json.encode(fields)))
+}
+
+fn Session.take_play_approval(mut c: Session) -> bool {
+    let .Some(item) = c.review.clone() else { return false }
+    let .Waiting { delivery, consent } = item.play_approval else { return false }
+    if consent.is_empty() || consent != c.play_consent(item) || !(c.pending is .Some(req) && req.sent &&
+        delivery == req.work.delivery && c.play_approval_read(item)) {
+        c.review = .None
+        c.status = "Private play changed • Review again."
+        return false
+    }
+    item.play_approval = .Idle
+    c.review = .Some(move item)
+    true
+}
+
+fn Session.ready_play_approval(mut c: Session) {
+    let .Some(item) = c.review.clone() else { return }
+    if !item.play_transition() { return }
+    let .Some(cat) = c.catalog else { c.review = .None; return }
+    if !c.allowed(item.method) || item.catalog != cat.version || item.session != cat.session ||
+        !c.play_review_current(item) {
+        c.review = .None
+        c.status = "Private play changed • Review again."
+        return
+    }
+    item.play_approval = .Ready
+    c.review = .Some(move item)
+}
+
+fn Session.cancel_play_approval(mut c: Session) {
+    if c.review is .Some(item) && item.play_approval is .Waiting { .. } {
+        c.review = .None
+        c.status = "Private play request cancelled • Review again."
+    }
+}
+
 fn Session.submit(mut c: Session) {
     let .Some(item) = c.review.clone() else { return }
     let .Some(cat) = c.catalog else { return }
     if item.waiting_for_poll() { return }
+    if item.play_transition() {
+        if c.blocked(item.method) { c.status = "outcome.unknown • Check the previous request first"; return }
+        if !c.allowed(item.method) || item.catalog != cat.version || item.session != cat.session {
+            c.review = .None
+            c.status = "conflict.stale_catalog • Review again"
+            return
+        }
+        if item.play_approval is .Waiting { .. } { return }
+        if c.pending is .Some(read) && c.play_approval_read(item) {
+            item.play_approval = .Waiting { delivery: read.work.delivery.clone(), consent: c.play_consent(item) }
+            c.review = .Some(move item)
+            c.status = REQUEST_IN_PROGRESS
+            return
+        }
+        if item.method == "run.start_authored" && !c.play_review_current(item) {
+            c.review = .None
+            c.status = "Private play changed • Review again."
+            return
+        }
+        if item.play_approval == .Ready {
+            item.play_approval = .Idle
+            c.review = .Some(item.clone())
+        }
+    }
     if c.pending.is_some() && !c.own_position_poll(item) {
         if item.method == "audio.edit" && c.pending is .Some(read) && c.recovery.is_none() &&
             read.grant is .Some(tool) && tool.read && (c.current_subscription() ||
@@ -544,11 +644,15 @@ priv fn Session.accepted(mut c: Session, item: Review, data: std.json.Value) {
 
 fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
     if !c.accepts(reply) {
-        if c.correlated(reply) { c.cancel_poll_approval() }
+        if c.correlated(reply) {
+            c.cancel_poll_approval()
+            c.cancel_play_approval()
+        }
         return
     }
     let position = c.take_position_plan()
     let approved = c.take_poll_approval()
+    let approved_play = c.take_play_approval()
     let .Some(pending) = std.mem.replace(mut c.pending, .None) else { return }
     if c.status == REQUEST_IN_PROGRESS { c.status = "" }
     let code = reply.reply.code
@@ -705,6 +809,7 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
                 if c.pending.is_none() && c.disclose_request(item) { c.submit() }
                 else { c.status = "Apply cancelled • Review the draft again." }
             }
+            if approved_play { c.ready_play_approval() }
         },
         .MusicRead { .. } | .RunSound(_) | .BuildProbe(_) | .Published(_) => (),
         .Game(request) => {
@@ -714,7 +819,17 @@ fn Session.answer(mut c: Session, reply: Answer, now: u64, follow: bool) {
             c.results.insert(request.panel, data.clone())
             c.status = "Private game · ${request.pin.genre}"
         },
-        .Watch(topic) => c.watched(topic, code, data),
+        .Watch(topic) => {
+            c.watched(topic, code, data)
+            if approved_play {
+                if c.job.issue.is_empty() && !c.job.repairing && !c.job.syncing && c.pending.is_none() {
+                    c.ready_play_approval()
+                } else {
+                    c.review = .None
+                    c.status = "Activity changed • Review private play again."
+                }
+            }
+        },
         .Plan { owner, draft } => {
             if pending.position_followup && c.review.is_some() { return }
             c.planned(data, owner, draft)
